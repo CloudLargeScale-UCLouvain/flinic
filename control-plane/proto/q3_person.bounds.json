@@ -1,0 +1,39 @@
+{
+  "query": "q3",
+  "source": "`person`",
+  "message_name": "Q3PersonEvent",
+  "max_message_bytes": 46,
+  "fields": [
+    {
+      "field_number": 1,
+      "name": "id",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    },
+    {
+      "field_number": 2,
+      "name": "name",
+      "sql_type": "VARCHAR(14)",
+      "protobuf_type": "string",
+      "max_encoded_bytes": 16,
+      "max_payload_bytes": 14
+    },
+    {
+      "field_number": 3,
+      "name": "city",
+      "sql_type": "VARCHAR(13)",
+      "protobuf_type": "string",
+      "max_encoded_bytes": 15,
+      "max_payload_bytes": 13
+    },
+    {
+      "field_number": 4,
+      "name": "state",
+      "sql_type": "VARCHAR(2)",
+      "protobuf_type": "string",
+      "max_encoded_bytes": 4,
+      "max_payload_bytes": 2
+    }
+  ]
+}

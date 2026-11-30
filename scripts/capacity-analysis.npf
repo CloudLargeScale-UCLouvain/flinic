@@ -1,0 +1,64 @@
+%info
+Capacity analysis: system with and without selection, with and without projection, with and without shuffling
+
+
+%late_variables
+FLINK_BIN=/etinfo/users2/mvanliefde/Research/flink/bin
+BF_REPO=/home/mvanliefde/kafka-rdma/
+FLINK_JOB=/etinfo/users2/mvanliefde/Research/kafka-rdma/flink-components/rdma-job/target/rdma-job-1.0-SNAPSHOT.jar
+
+CPUMIN_FLINK=16
+CPUMAX_FLINK=19
+JOBMANAGER_CPU=20
+
+TOPIC=fruits-1
+latency:TOPIC=fruits-1-lat
+
+BATCH_SIZE=8192
+TASKSET=0x70
+
+
+%variables
+RDMA={0}
+SELECTION={0,1}
+PROJECTION={0,1}
+SHUFFLING={0}
+latency:BATCH_SIZE={32}
+
+%file init.sh
+set -x
+sudo killall java
+nohup env FLINK_TM_MULTIPLE=false CPUMIN=${CPUMIN_FLINK} CPUMAX=${CPUMAX_FLINK} JOBMANAGER_CPU=${JOBMANAGER_CPU} LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:/etinfo/users2/mvanliefde/Research/flink/lib/ ${FLINK_BIN}/start-cluster.sh
+wait
+
+%script@host jinja autokill=false
+{% if RDMA|int == 0 %} echo "EVENT FLINK_READY" && exit 0 {% endif %}
+
+bash init.sh
+output=$($FLINK_BIN/flink run -d -p 1 ${FLINK_JOB} --smartNicThreads 1 --type fruits --rdma true --batchSize $BATCH_SIZE --noProjection {% if PROJECTION|int == 0 %} true {% else %} false {% endif %} )
+echo $output
+jobid=$(echo $output | awk '{print $NF}' )
+echo $jobid
+sleep 5
+echo "EVENT FLINK_READY"
+
+
+%script@bf jinja waitfor=FLINK_READY
+BASE_NAME=kafka_ingestion
+suffix=""
+{% if RDMA|int == 0 %} suffix+="_nordma" {% endif %}
+{% if SELECTION|int == 0 %} suffix+="_noselection" {% endif %}
+{% if PROJECTION|int == 0 %} suffix+="_noprojection" {% endif %}
+{% if SHUFFLING|int == 0 %} suffix+="_noshuffle" {% endif %}
+
+echo ${BASE_NAME}${suffix}
+sudo LD_LIBRARY_PATH=/home/mvanliefde/librdkafka/install_debug/lib/  chrt -r 50 taskset $TASKSET ${BF_REPO}/bin/${BASE_NAME}${suffix} -j 1 -P 1 -p 1 -t ${TOPIC} -b 10.100.0.1:9094 -B $BATCH_SIZE -R {% if PROJECTION|int == 0 %} 512 {% else %} 32 {% endif %} -x 30
+
+%config
+timeout=60
+var_lim={THROUGHPUT:0-150}
+var_names={THROUGHPUT:Throughput}
+var_unit={THROUGHPUT:MB/s}
+var_combine={SELECTION+PROJECTION:σ+π}
+graph_type=barplot
+graph_legend_loc={outer lower center}

@@ -1,0 +1,658 @@
+{
+  "flinkVersion" : "1.20",
+  "nodes" : [ {
+    "id" : 1,
+    "type" : "stream-exec-table-source-scan_1",
+    "scanTableSource" : {
+      "table" : {
+        "identifier" : "`default_catalog`.`default_database`.`auction`",
+        "resolvedTable" : {
+          "schema" : {
+            "columns" : [ {
+              "name" : "id",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "itemName",
+              "dataType" : "VARCHAR(19)"
+            }, {
+              "name" : "description",
+              "dataType" : "VARCHAR(99)"
+            }, {
+              "name" : "initialBid",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "reserve",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "expires",
+              "dataType" : "TIMESTAMP(3)"
+            }, {
+              "name" : "seller",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "category",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "dateTime",
+              "dataType" : {
+                "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+                "precision" : 3,
+                "kind" : "ROWTIME"
+              }
+            }, {
+              "name" : "extra",
+              "dataType" : "VARCHAR(600)"
+            } ],
+            "watermarkSpecs" : [ {
+              "rowtimeAttribute" : "dateTime",
+              "expression" : {
+                "rexNode" : {
+                  "kind" : "CALL",
+                  "syntax" : "SPECIAL",
+                  "internalName" : "$-$1",
+                  "operands" : [ {
+                    "kind" : "INPUT_REF",
+                    "inputIndex" : 8,
+                    "type" : "TIMESTAMP(3)"
+                  }, {
+                    "kind" : "LITERAL",
+                    "value" : "4000",
+                    "type" : "INTERVAL SECOND(6) NOT NULL"
+                  } ],
+                  "type" : "TIMESTAMP(3)"
+                },
+                "serializableString" : "`dateTime` - INTERVAL '4' SECOND"
+              }
+            } ]
+          },
+          "partitionKeys" : [ ],
+          "options" : {
+            "connector" : "kafka",
+            "format" : "json",
+            "properties.bootstrap.servers" : "10.100.0.1:9094",
+            "properties.group.id" : "nexmark",
+            "properties.metadata.max.age.ms" : "1800000",
+            "scan.startup.mode" : "earliest-offset",
+            "sink.partitioner" : "round-robin",
+            "topic" : "auction"
+          }
+        }
+      },
+      "abilities" : [ {
+        "type" : "WatermarkPushDown",
+        "watermarkExpr" : {
+          "kind" : "CALL",
+          "syntax" : "SPECIAL",
+          "internalName" : "$-$1",
+          "operands" : [ {
+            "kind" : "INPUT_REF",
+            "inputIndex" : 8,
+            "type" : "TIMESTAMP(3)"
+          }, {
+            "kind" : "LITERAL",
+            "value" : "4000",
+            "type" : "INTERVAL SECOND(6) NOT NULL"
+          } ],
+          "type" : "TIMESTAMP(3)"
+        },
+        "idleTimeoutMillis" : 1000,
+        "producedType" : {
+          "type" : "ROW",
+          "nullable" : false,
+          "fields" : [ {
+            "name" : "id",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "itemName",
+            "fieldType" : "VARCHAR(19)"
+          }, {
+            "name" : "description",
+            "fieldType" : "VARCHAR(99)"
+          }, {
+            "name" : "initialBid",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "reserve",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "expires",
+            "fieldType" : "TIMESTAMP(3)"
+          }, {
+            "name" : "seller",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "category",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "dateTime",
+            "fieldType" : {
+              "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+              "precision" : 3,
+              "kind" : "ROWTIME"
+            }
+          }, {
+            "name" : "extra",
+            "fieldType" : "VARCHAR(600)"
+          } ]
+        },
+        "watermarkParams" : {
+          "emitStrategy" : "ON_PERIODIC",
+          "alignGroupName" : null,
+          "alignMaxDrift" : "PT0S",
+          "alignUpdateInterval" : "PT1S",
+          "sourceIdleTimeout" : -1
+        }
+      } ]
+    },
+    "outputType" : {
+      "type" : "ROW",
+      "fields" : [ {
+        "name" : "id",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "itemName",
+        "fieldType" : "VARCHAR(19)"
+      }, {
+        "name" : "description",
+        "fieldType" : "VARCHAR(99)"
+      }, {
+        "name" : "initialBid",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "reserve",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "expires",
+        "fieldType" : "TIMESTAMP(3)"
+      }, {
+        "name" : "seller",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "category",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "dateTime",
+        "fieldType" : {
+          "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+          "precision" : 3,
+          "kind" : "ROWTIME"
+        }
+      }, {
+        "name" : "extra",
+        "fieldType" : "VARCHAR(600)"
+      } ]
+    },
+    "description" : "TableSourceScan(table=[[default_catalog, default_database, auction, watermark=[-(dateTime, 4000:INTERVAL SECOND)], idletimeout=[1000], watermarkEmitStrategy=[on-periodic]]], fields=[id, itemName, description, initialBid, reserve, expires, seller, category, dateTime, extra])",
+    "inputProperties" : [ ]
+  }, {
+    "id" : 2,
+    "type" : "stream-exec-calc_1",
+    "projection" : [ {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 0,
+      "type" : "BIGINT"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 6,
+      "type" : "BIGINT"
+    } ],
+    "condition" : {
+      "kind" : "CALL",
+      "syntax" : "BINARY",
+      "internalName" : "$=$1",
+      "operands" : [ {
+        "kind" : "INPUT_REF",
+        "inputIndex" : 7,
+        "type" : "BIGINT"
+      }, {
+        "kind" : "LITERAL",
+        "value" : 10,
+        "type" : "BIGINT NOT NULL"
+      } ],
+      "type" : "BOOLEAN"
+    },
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`id` BIGINT, `seller` BIGINT>",
+    "description" : "Calc(select=[id, seller], where=[(category = 10)])"
+  }, {
+    "id" : 3,
+    "type" : "stream-exec-exchange_1",
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "HASH",
+        "keys" : [ 1 ]
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`id` BIGINT, `seller` BIGINT>",
+    "description" : "Exchange(distribution=[hash[seller]])"
+  }, {
+    "id" : 4,
+    "type" : "stream-exec-table-source-scan_1",
+    "scanTableSource" : {
+      "table" : {
+        "identifier" : "`default_catalog`.`default_database`.`person`",
+        "resolvedTable" : {
+          "schema" : {
+            "columns" : [ {
+              "name" : "id",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "name",
+              "dataType" : "VARCHAR(14)"
+            }, {
+              "name" : "emailAddress",
+              "dataType" : "VARCHAR(16)"
+            }, {
+              "name" : "creditCard",
+              "dataType" : "VARCHAR(19)"
+            }, {
+              "name" : "city",
+              "dataType" : "VARCHAR(13)"
+            }, {
+              "name" : "state",
+              "dataType" : "VARCHAR(2)"
+            }, {
+              "name" : "dateTime",
+              "dataType" : {
+                "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+                "precision" : 3,
+                "kind" : "ROWTIME"
+              }
+            }, {
+              "name" : "extra",
+              "dataType" : "VARCHAR(240)"
+            } ],
+            "watermarkSpecs" : [ {
+              "rowtimeAttribute" : "dateTime",
+              "expression" : {
+                "rexNode" : {
+                  "kind" : "CALL",
+                  "syntax" : "SPECIAL",
+                  "internalName" : "$-$1",
+                  "operands" : [ {
+                    "kind" : "INPUT_REF",
+                    "inputIndex" : 6,
+                    "type" : "TIMESTAMP(3)"
+                  }, {
+                    "kind" : "LITERAL",
+                    "value" : "4000",
+                    "type" : "INTERVAL SECOND(6) NOT NULL"
+                  } ],
+                  "type" : "TIMESTAMP(3)"
+                },
+                "serializableString" : "`dateTime` - INTERVAL '4' SECOND"
+              }
+            } ]
+          },
+          "partitionKeys" : [ ],
+          "options" : {
+            "connector" : "kafka",
+            "format" : "json",
+            "properties.bootstrap.servers" : "10.100.0.1:9094",
+            "properties.group.id" : "nexmark",
+            "properties.metadata.max.age.ms" : "1800000",
+            "scan.startup.mode" : "earliest-offset",
+            "sink.partitioner" : "round-robin",
+            "topic" : "person"
+          }
+        }
+      },
+      "abilities" : [ {
+        "type" : "WatermarkPushDown",
+        "watermarkExpr" : {
+          "kind" : "CALL",
+          "syntax" : "SPECIAL",
+          "internalName" : "$-$1",
+          "operands" : [ {
+            "kind" : "INPUT_REF",
+            "inputIndex" : 6,
+            "type" : "TIMESTAMP(3)"
+          }, {
+            "kind" : "LITERAL",
+            "value" : "4000",
+            "type" : "INTERVAL SECOND(6) NOT NULL"
+          } ],
+          "type" : "TIMESTAMP(3)"
+        },
+        "idleTimeoutMillis" : 1000,
+        "producedType" : {
+          "type" : "ROW",
+          "nullable" : false,
+          "fields" : [ {
+            "name" : "id",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "name",
+            "fieldType" : "VARCHAR(14)"
+          }, {
+            "name" : "emailAddress",
+            "fieldType" : "VARCHAR(16)"
+          }, {
+            "name" : "creditCard",
+            "fieldType" : "VARCHAR(19)"
+          }, {
+            "name" : "city",
+            "fieldType" : "VARCHAR(13)"
+          }, {
+            "name" : "state",
+            "fieldType" : "VARCHAR(2)"
+          }, {
+            "name" : "dateTime",
+            "fieldType" : {
+              "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+              "precision" : 3,
+              "kind" : "ROWTIME"
+            }
+          }, {
+            "name" : "extra",
+            "fieldType" : "VARCHAR(240)"
+          } ]
+        },
+        "watermarkParams" : {
+          "emitStrategy" : "ON_PERIODIC",
+          "alignGroupName" : null,
+          "alignMaxDrift" : "PT0S",
+          "alignUpdateInterval" : "PT1S",
+          "sourceIdleTimeout" : -1
+        }
+      } ]
+    },
+    "outputType" : {
+      "type" : "ROW",
+      "fields" : [ {
+        "name" : "id",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "name",
+        "fieldType" : "VARCHAR(14)"
+      }, {
+        "name" : "emailAddress",
+        "fieldType" : "VARCHAR(16)"
+      }, {
+        "name" : "creditCard",
+        "fieldType" : "VARCHAR(19)"
+      }, {
+        "name" : "city",
+        "fieldType" : "VARCHAR(13)"
+      }, {
+        "name" : "state",
+        "fieldType" : "VARCHAR(2)"
+      }, {
+        "name" : "dateTime",
+        "fieldType" : {
+          "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+          "precision" : 3,
+          "kind" : "ROWTIME"
+        }
+      }, {
+        "name" : "extra",
+        "fieldType" : "VARCHAR(240)"
+      } ]
+    },
+    "description" : "TableSourceScan(table=[[default_catalog, default_database, person, watermark=[-(dateTime, 4000:INTERVAL SECOND)], idletimeout=[1000], watermarkEmitStrategy=[on-periodic]]], fields=[id, name, emailAddress, creditCard, city, state, dateTime, extra])",
+    "inputProperties" : [ ]
+  }, {
+    "id" : 5,
+    "type" : "stream-exec-calc_1",
+    "projection" : [ {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 0,
+      "type" : "BIGINT"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 1,
+      "type" : "VARCHAR(14)"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 4,
+      "type" : "VARCHAR(13)"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 5,
+      "type" : "VARCHAR(2)"
+    } ],
+    "condition" : {
+      "kind" : "CALL",
+      "syntax" : "INTERNAL",
+      "internalName" : "$SEARCH$1",
+      "operands" : [ {
+        "kind" : "INPUT_REF",
+        "inputIndex" : 5,
+        "type" : "VARCHAR(2)"
+      }, {
+        "kind" : "LITERAL",
+        "sarg" : {
+          "ranges" : [ {
+            "lower" : {
+              "value" : "CA",
+              "boundType" : "CLOSED"
+            },
+            "upper" : {
+              "value" : "CA",
+              "boundType" : "CLOSED"
+            }
+          }, {
+            "lower" : {
+              "value" : "ID",
+              "boundType" : "CLOSED"
+            },
+            "upper" : {
+              "value" : "ID",
+              "boundType" : "CLOSED"
+            }
+          }, {
+            "lower" : {
+              "value" : "OR",
+              "boundType" : "CLOSED"
+            },
+            "upper" : {
+              "value" : "OR",
+              "boundType" : "CLOSED"
+            }
+          } ],
+          "nullAs" : "UNKNOWN"
+        },
+        "type" : "VARCHAR(2) NOT NULL"
+      } ],
+      "type" : "BOOLEAN"
+    },
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`id` BIGINT, `name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2)>",
+    "description" : "Calc(select=[id, name, city, state], where=[SEARCH(state, Sarg[_UTF-16LE'CA', _UTF-16LE'ID', _UTF-16LE'OR'])])"
+  }, {
+    "id" : 6,
+    "type" : "stream-exec-exchange_1",
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "HASH",
+        "keys" : [ 0 ]
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`id` BIGINT, `name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2)>",
+    "description" : "Exchange(distribution=[hash[id]])"
+  }, {
+    "id" : 7,
+    "type" : "stream-exec-join_1",
+    "joinSpec" : {
+      "joinType" : "INNER",
+      "leftKeys" : [ 1 ],
+      "rightKeys" : [ 0 ],
+      "filterNulls" : [ true ],
+      "nonEquiCondition" : null
+    },
+    "state" : [ {
+      "index" : 0,
+      "ttl" : "0 ms",
+      "name" : "leftState"
+    }, {
+      "index" : 1,
+      "ttl" : "0 ms",
+      "name" : "rightState"
+    } ],
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    }, {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`id` BIGINT, `seller` BIGINT, `id0` BIGINT, `name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2)>",
+    "description" : "Join(joinType=[InnerJoin], where=[(seller = id0)], select=[id, seller, id0, name, city, state], leftInputSpec=[NoUniqueKey], rightInputSpec=[NoUniqueKey])"
+  }, {
+    "id" : 8,
+    "type" : "stream-exec-calc_1",
+    "projection" : [ {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 3,
+      "type" : "VARCHAR(14)"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 4,
+      "type" : "VARCHAR(13)"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 5,
+      "type" : "VARCHAR(2)"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 0,
+      "type" : "BIGINT"
+    } ],
+    "condition" : null,
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2), `id` BIGINT>",
+    "description" : "Calc(select=[name, city, state, id])"
+  }, {
+    "id" : 9,
+    "type" : "stream-exec-sink_1",
+    "configuration" : {
+      "table.exec.sink.keyed-shuffle" : "AUTO",
+      "table.exec.sink.not-null-enforcer" : "ERROR",
+      "table.exec.sink.rowtime-inserter" : "ENABLED",
+      "table.exec.sink.type-length-enforcer" : "IGNORE",
+      "table.exec.sink.upsert-materialize" : "AUTO"
+    },
+    "dynamicTableSink" : {
+      "table" : {
+        "identifier" : "`default_catalog`.`default_database`.`nexmark_q3`",
+        "resolvedTable" : {
+          "schema" : {
+            "columns" : [ {
+              "name" : "name",
+              "dataType" : "VARCHAR(14)"
+            }, {
+              "name" : "city",
+              "dataType" : "VARCHAR(13)"
+            }, {
+              "name" : "state",
+              "dataType" : "VARCHAR(2)"
+            }, {
+              "name" : "id",
+              "dataType" : "BIGINT"
+            } ],
+            "watermarkSpecs" : [ ]
+          },
+          "partitionKeys" : [ ],
+          "options" : {
+            "connector" : "blackhole"
+          }
+        }
+      }
+    },
+    "inputChangelogMode" : [ "INSERT" ],
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2), `id` BIGINT>",
+    "description" : "Sink(table=[default_catalog.default_database.nexmark_q3], fields=[name, city, state, id])"
+  } ],
+  "edges" : [ {
+    "source" : 1,
+    "target" : 2,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 2,
+    "target" : 3,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 4,
+    "target" : 5,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 5,
+    "target" : 6,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 3,
+    "target" : 7,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 6,
+    "target" : 7,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 7,
+    "target" : 8,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 8,
+    "target" : 9,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  } ]
+}

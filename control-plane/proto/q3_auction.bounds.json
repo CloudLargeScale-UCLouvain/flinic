@@ -1,0 +1,22 @@
+{
+  "query": "q3",
+  "source": "`auction`",
+  "message_name": "Q3AuctionEvent",
+  "max_message_bytes": 22,
+  "fields": [
+    {
+      "field_number": 1,
+      "name": "id",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    },
+    {
+      "field_number": 2,
+      "name": "seller",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+syntax = "proto3";
+option java_package = "be.uclouvain.flink.connector.rdma.protobuf";
+
+message FruitQuantityReduced {
+    string fruit = 1;
+    int32 quantity = 2;
+}
+
+message FruitQuantity {
+    string fruit = 1;
+    int32 quantity = 2;
+    string location = 3;
+    string supplier = 4;
+    string batch_id = 5;
+    string timestamp = 6;
+    string unit = 7;
+    double weight = 8;
+    string quality_grade = 9;
+    string packaging = 10;
+}

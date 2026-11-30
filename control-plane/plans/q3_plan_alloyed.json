@@ -1,0 +1,295 @@
+{
+  "flinkVersion": "1.20",
+  "nodes": [
+    {
+      "id": 1,
+      "type": "stream-exec-table-source-scan_1",
+      "scanTableSource": {
+        "table": {
+          "identifier": "`alloy_catalog`.`alloy_database`.`auction`",
+          "resolvedTable": {
+            "schema": {
+              "columns": [
+                {
+                  "name": "id",
+                  "dataType": "BIGINT"
+                },
+                {
+                  "name": "seller",
+                  "dataType": "BIGINT"
+                }
+              ],
+              "watermarkSpecs": []
+            },
+            "partitionKeys": [],
+            "options": {
+              "connector": "rdma",
+              "address": "localhost",
+              "first-port": "8061",
+              "batch-size": "32768",
+              "object-size": "128",
+              "nthreads": "8",
+              "query": "q3"
+            }
+          }
+        }
+      },
+      "outputType": {
+        "type": "ROW",
+        "fields": [
+          {
+            "name": "id",
+            "fieldType": "BIGINT"
+          },
+          {
+            "name": "seller",
+            "fieldType": "BIGINT"
+          }
+        ]
+      },
+      "description": "TableSourceScan(table=[[default_catalog, default_database, auction, watermark=[-(dateTime, 4000:INTERVAL SECOND)], idletimeout=[1000], watermarkEmitStrategy=[on-periodic]]], fields=[id, itemName, description, initialBid, reserve, expires, seller, category, dateTime, extra])",
+      "inputProperties": []
+    },
+    {
+      "id": 4,
+      "type": "stream-exec-table-source-scan_1",
+      "scanTableSource": {
+        "table": {
+          "identifier": "`alloy_catalog`.`alloy_database`.`person`",
+          "resolvedTable": {
+            "schema": {
+              "columns": [
+                {
+                  "name": "id",
+                  "dataType": "BIGINT"
+                },
+                {
+                  "name": "name",
+                  "dataType": "VARCHAR(14)"
+                },
+                {
+                  "name": "city",
+                  "dataType": "VARCHAR(13)"
+                },
+                {
+                  "name": "state",
+                  "dataType": "VARCHAR(2)"
+                }
+              ],
+              "watermarkSpecs": []
+            },
+            "partitionKeys": [],
+            "options": {
+              "connector": "rdma",
+              "address": "localhost",
+              "first-port": "9061",
+              "batch-size": "32768",
+              "object-size": "128",
+              "nthreads": "8",
+              "query": "q3"
+            }
+          }
+        }
+      },
+      "outputType": {
+        "type": "ROW",
+        "fields": [
+          {
+            "name": "id",
+            "fieldType": "BIGINT"
+          },
+          {
+            "name": "name",
+            "fieldType": "VARCHAR(14)"
+          },
+          {
+            "name": "city",
+            "fieldType": "VARCHAR(13)"
+          },
+          {
+            "name": "state",
+            "fieldType": "VARCHAR(2)"
+          }
+        ]
+      },
+      "description": "TableSourceScan(table=[[default_catalog, default_database, person, watermark=[-(dateTime, 4000:INTERVAL SECOND)], idletimeout=[1000], watermarkEmitStrategy=[on-periodic]]], fields=[id, name, emailAddress, creditCard, city, state, dateTime, extra])",
+      "inputProperties": []
+    },
+    {
+      "id": 7,
+      "type": "stream-exec-join_1",
+      "joinSpec": {
+        "joinType": "INNER",
+        "leftKeys": [
+          1
+        ],
+        "rightKeys": [
+          0
+        ],
+        "filterNulls": [
+          true
+        ],
+        "nonEquiCondition": null
+      },
+      "state": [
+        {
+          "index": 0,
+          "ttl": "0 ms",
+          "name": "leftState"
+        },
+        {
+          "index": 1,
+          "ttl": "0 ms",
+          "name": "rightState"
+        }
+      ],
+      "inputProperties": [
+        {
+          "requiredDistribution": {
+            "type": "UNKNOWN"
+          },
+          "damBehavior": "PIPELINED",
+          "priority": 0
+        },
+        {
+          "requiredDistribution": {
+            "type": "UNKNOWN"
+          },
+          "damBehavior": "PIPELINED",
+          "priority": 0
+        }
+      ],
+      "outputType": "ROW<`id` BIGINT, `seller` BIGINT, `id0` BIGINT, `name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2)>",
+      "description": "Join(joinType=[InnerJoin], where=[(seller = id0)], select=[id, seller, id0, name, city, state], leftInputSpec=[NoUniqueKey], rightInputSpec=[NoUniqueKey])"
+    },
+    {
+      "id": 8,
+      "type": "stream-exec-calc_1",
+      "projection": [
+        {
+          "kind": "INPUT_REF",
+          "inputIndex": 3,
+          "type": "VARCHAR(14)"
+        },
+        {
+          "kind": "INPUT_REF",
+          "inputIndex": 4,
+          "type": "VARCHAR(13)"
+        },
+        {
+          "kind": "INPUT_REF",
+          "inputIndex": 5,
+          "type": "VARCHAR(2)"
+        },
+        {
+          "kind": "INPUT_REF",
+          "inputIndex": 0,
+          "type": "BIGINT"
+        }
+      ],
+      "condition": null,
+      "inputProperties": [
+        {
+          "requiredDistribution": {
+            "type": "UNKNOWN"
+          },
+          "damBehavior": "PIPELINED",
+          "priority": 0
+        }
+      ],
+      "outputType": "ROW<`name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2), `id` BIGINT>",
+      "description": "Calc(select=[name, city, state, id])"
+    },
+    {
+      "id": 9,
+      "type": "stream-exec-sink_1",
+      "configuration": {
+        "table.exec.sink.keyed-shuffle": "AUTO",
+        "table.exec.sink.not-null-enforcer": "ERROR",
+        "table.exec.sink.rowtime-inserter": "ENABLED",
+        "table.exec.sink.type-length-enforcer": "IGNORE",
+        "table.exec.sink.upsert-materialize": "AUTO"
+      },
+      "dynamicTableSink": {
+        "table": {
+          "identifier": "`default_catalog`.`default_database`.`nexmark_q3`",
+          "resolvedTable": {
+            "schema": {
+              "columns": [
+                {
+                  "name": "name",
+                  "dataType": "VARCHAR(14)"
+                },
+                {
+                  "name": "city",
+                  "dataType": "VARCHAR(13)"
+                },
+                {
+                  "name": "state",
+                  "dataType": "VARCHAR(2)"
+                },
+                {
+                  "name": "id",
+                  "dataType": "BIGINT"
+                }
+              ],
+              "watermarkSpecs": []
+            },
+            "partitionKeys": [],
+            "options": {
+              "connector": "blackhole"
+            }
+          }
+        }
+      },
+      "inputChangelogMode": [
+        "INSERT"
+      ],
+      "inputProperties": [
+        {
+          "requiredDistribution": {
+            "type": "UNKNOWN"
+          },
+          "damBehavior": "PIPELINED",
+          "priority": 0
+        }
+      ],
+      "outputType": "ROW<`name` VARCHAR(14), `city` VARCHAR(13), `state` VARCHAR(2), `id` BIGINT>",
+      "description": "Sink(table=[default_catalog.default_database.nexmark_q3], fields=[name, city, state, id])"
+    }
+  ],
+  "edges": [
+    {
+      "source": 1,
+      "target": 7,
+      "shuffle": {
+        "type": "FORWARD"
+      },
+      "shuffleMode": "PIPELINED"
+    },
+    {
+      "source": 4,
+      "target": 7,
+      "shuffle": {
+        "type": "FORWARD"
+      },
+      "shuffleMode": "PIPELINED"
+    },
+    {
+      "source": 7,
+      "target": 8,
+      "shuffle": {
+        "type": "FORWARD"
+      },
+      "shuffleMode": "PIPELINED"
+    },
+    {
+      "source": 8,
+      "target": 9,
+      "shuffle": {
+        "type": "FORWARD"
+      },
+      "shuffleMode": "PIPELINED"
+    }
+  ]
+}

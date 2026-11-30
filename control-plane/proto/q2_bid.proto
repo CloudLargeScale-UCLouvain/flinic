@@ -1,0 +1,7 @@
+syntax = "proto3";
+option java_package = "be.uclouvain.flink.connector.rdma.protobuf";
+
+message Q2BidEvent {
+  int64 auction = 1;
+  int64 price = 2;
+}

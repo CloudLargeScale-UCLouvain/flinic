@@ -1,0 +1,537 @@
+diff --git a/CONFIGURATION.md b/CONFIGURATION.md
+index 40b7412e..9106e68b 100644
+--- a/CONFIGURATION.md
++++ b/CONFIGURATION.md
+@@ -149,6 +149,7 @@ fetch.error.backoff.ms                   |  C  | 0 .. 300000     |           500
+ offset.store.method                      |  C  | none, file, broker |        broker | low        | **DEPRECATED** Offset commit store method: 'file' - DEPRECATED: local file store (offset.store.path, et.al), 'broker' - broker commit store (requires Apache Kafka 0.8.2 or later on the broker). <br>*Type: enum value*
+ isolation.level                          |  C  | read_uncommitted, read_committed | read_committed | high       | Controls how to read messages written transactionally: `read_committed` - only return transactional messages which have been committed. `read_uncommitted` - return all messages, even transactional messages which have been aborted. <br>*Type: enum value*
+ consume_cb                               |  C  |                 |               | low        | Message consume callback (set with rd_kafka_conf_set_consume_cb()) <br>*Type: see dedicated API*
++fetch_boundary_cb                        |  C  |                 |               | low        | Fetch response boundary callback (set with rd_kafka_conf_set_fetch_boundary_cb()) <br>*Type: see dedicated API*
+ rebalance_cb                             |  C  |                 |               | low        | Called after consumer group has been rebalanced (set with rd_kafka_conf_set_rebalance_cb()) <br>*Type: see dedicated API*
+ offset_commit_cb                         |  C  |                 |               | low        | Offset commit result propagation callback. (set with rd_kafka_conf_set_offset_commit_cb()) <br>*Type: see dedicated API*
+ enable.partition.eof                     |  C  | true, false     |         false | low        | Emit RD_KAFKA_RESP_ERR__PARTITION_EOF event whenever the consumer reaches the end of a partition. <br>*Type: boolean*
+diff --git a/src/rdkafka.h b/src/rdkafka.h
+index c77f4d79..e5a065da 100644
+--- a/src/rdkafka.h
++++ b/src/rdkafka.h
+@@ -1974,6 +1974,23 @@ void rd_kafka_conf_set_consume_cb(
+     rd_kafka_conf_t *conf,
+     void (*consume_cb)(rd_kafka_message_t *rkmessage, void *opaque));
+ 
++/**
++ * @brief \b Consumer: Set fetch response boundary callback.
++ *
++ * Called once per processed Fetch response/partition, after every
++ * \p consume_cb call for that response (or immediately, with no preceding
++ * \p consume_cb calls, if the response was empty). \p time_bound is non-zero
++ * if the response was held by the broker until \c fetch.wait.max.ms
++ * elapsed (little/no data available) rather than returned promptly because
++ * \c fetch.min.bytes was already satisfied.
++ *
++ * The \p opaque argument is the opaque set with rd_kafka_conf_set_opaque().
++ */
++RD_EXPORT
++void rd_kafka_conf_set_fetch_boundary_cb(
++    rd_kafka_conf_t *conf,
++    void (*fetch_boundary_cb)(int time_bound, void *opaque));
++
+ /**
+  * @brief \b Consumer: Set rebalance callback for use with
+  *                     coordinated consumer group balancing.
+diff --git a/src/rdkafka_conf.c b/src/rdkafka_conf.c
+index 0e346e74..bed5965c 100644
+--- a/src/rdkafka_conf.c
++++ b/src/rdkafka_conf.c
+@@ -1486,6 +1486,10 @@ static const struct rd_kafka_property rd_kafka_properties[] = {
+               {RD_KAFKA_READ_COMMITTED, "read_committed"}}},
+     {_RK_GLOBAL | _RK_CONSUMER, "consume_cb", _RK_C_PTR, _RK(consume_cb),
+      "Message consume callback (set with rd_kafka_conf_set_consume_cb())"},
++    {_RK_GLOBAL | _RK_CONSUMER, "fetch_boundary_cb", _RK_C_PTR,
++     _RK(fetch_boundary_cb),
++     "Fetch response boundary callback (set with "
++     "rd_kafka_conf_set_fetch_boundary_cb())"},
+     {_RK_GLOBAL | _RK_CONSUMER, "rebalance_cb", _RK_C_PTR, _RK(rebalance_cb),
+      "Called after consumer group has been rebalanced "
+      "(set with rd_kafka_conf_set_rebalance_cb())"},
+@@ -2945,6 +2949,13 @@ void rd_kafka_conf_set_consume_cb(
+                                       consume_cb);
+ }
+ 
++void rd_kafka_conf_set_fetch_boundary_cb(
++    rd_kafka_conf_t *conf,
++    void (*fetch_boundary_cb)(int time_bound, void *opaque)) {
++        rd_kafka_anyconf_set_internal(_RK_GLOBAL, conf, "fetch_boundary_cb",
++                                      fetch_boundary_cb);
++}
++
+ void rd_kafka_conf_set_rebalance_cb(
+     rd_kafka_conf_t *conf,
+     void (*rebalance_cb)(rd_kafka_t *rk,
+diff --git a/src/rdkafka_conf.h b/src/rdkafka_conf.h
+index 92e5193e..eb317cbd 100644
+--- a/src/rdkafka_conf.h
++++ b/src/rdkafka_conf.h
+@@ -532,6 +532,15 @@ struct rd_kafka_conf_s {
+         /* Consume callback */
+         void (*consume_cb)(rd_kafka_message_t *rkmessage, void *opaque);
+ 
++        /* Fetch response boundary callback: fires once per processed Fetch response/partition,
++         * after every consume_cb call for that response (or immediately for an empty response,
++         * which has no messages to drive consume_cb at all). time_bound indicates the response
++         * was held by the broker until fetch.wait.max.ms elapsed (sparse traffic) rather than
++         * returned promptly because fetch.min.bytes was satisfied (healthy traffic).
++         * int, not rd_bool_t, to match the public rdkafka.h declaration (which can't see
++         * rdtypes.h). */
++        void (*fetch_boundary_cb)(int time_bound, void *opaque);
++
+         /* Log callback */
+         void (*log_cb)(const rd_kafka_t *rk,
+                        int level,
+diff --git a/src/rdkafka_fetcher.c b/src/rdkafka_fetcher.c
+index e275ee5a..16278609 100644
+--- a/src/rdkafka_fetcher.c
++++ b/src/rdkafka_fetcher.c
+@@ -495,6 +495,33 @@ rd_kafka_handle_Fetch_metadata_update(rd_kafka_broker_t *rkb,
+         }
+ }
+ 
++/**
++ * @brief Fires the fetch_boundary_cb (if set) once per processed Fetch
++ *        response/partition, signalling whether this response was
++ *        time-bound (broker waited until fetch.wait.max.ms because little/no
++ *        data was available) or volume-bound (fetch.min.bytes was satisfied
++ *        promptly).
++ *
++ * @remark By the time this runs, request->rkbuf_ts_sent has already been
++ *         converted from an absolute send timestamp to the elapsed RTT in
++ *         microseconds by rd_kafka_waitresp_find() (rdkafka_broker.c) --
++ *         compare it directly against fetch.wait.max.ms (converted to the
++ *         same microsecond units), no fresh clock read needed here.
++ */
++static void rd_kafka_fetch_reply_signal_boundary(rd_kafka_broker_t *rkb,
++                                                  rd_kafka_buf_t *request) {
++        void (*fetch_boundary_cb)(int time_bound, void *opaque) =
++            rkb->rkb_rk->rk_conf.fetch_boundary_cb;
++        int time_bound;
++
++        if (!fetch_boundary_cb)
++                return;
++
++        time_bound = request->rkbuf_ts_sent >=
++                     (rd_ts_t)rkb->rkb_rk->rk_conf.fetch_wait_max_ms * 1000;
++        fetch_boundary_cb(time_bound, rkb->rkb_rk->rk_conf.opaque);
++}
++
+ /**
+  * @brief Per-partition FetchResponse parsing and handling.
+  *
+@@ -719,8 +746,10 @@ static rd_kafka_resp_err_t rd_kafka_fetch_reply_handle_partition(
+         /* No error, clear any previous fetch error. */
+         rktp->rktp_last_error = RD_KAFKA_RESP_ERR_NO_ERROR;
+ 
+-        if (unlikely(hdr.MessageSetSize <= 0))
++        if (unlikely(hdr.MessageSetSize <= 0)) {
++                rd_kafka_fetch_reply_signal_boundary(rkb, request);
+                 goto done;
++        }
+ 
+         /**
+          * Parse MessageSet
+@@ -731,7 +760,7 @@ static rd_kafka_resp_err_t rd_kafka_fetch_reply_handle_partition(
+ 
+         /* Parse messages */
+         err = rd_kafka_msgset_parse(rkbuf, request, rktp, aborted_txns, tver);
+-
++        rd_kafka_fetch_reply_signal_boundary(rkb, request);
+ 
+         rd_slice_widen(&rkbuf->rkbuf_reader, &save_slice);
+         /* Continue with next partition regardless of
+diff --git a/src/rdkafka_msg.c b/src/rdkafka_msg.c
+index 137d29ad..5deb2fe7 100644
+--- a/src/rdkafka_msg.c
++++ b/src/rdkafka_msg.c
+@@ -126,8 +126,8 @@ void rd_kafka_msg_destroy(rd_kafka_t *rk, rd_kafka_msg_t *rkm) {
+         if (rkm->rkm_headers)
+                 rd_kafka_headers_destroy(rkm->rkm_headers);
+ 
+-        if (likely(rkm->rkm_rkmessage.rkt != NULL))
+-                rd_kafka_topic_destroy0(rkm->rkm_rkmessage.rkt);
++        // if (likely(rkm->rkm_rkmessage.rkt != NULL))
++        //         rd_kafka_topic_destroy0(rkm->rkm_rkmessage.rkt);
+ 
+         if (rkm->rkm_flags & RD_KAFKA_MSG_F_FREE && rkm->rkm_payload)
+                 rd_free(rkm->rkm_payload);
+@@ -1325,8 +1325,8 @@ rd_kafka_message_setup(rd_kafka_op_t *rko, rd_kafka_message_t *rkmessage) {
+         }
+ 
+ 
+-        if (!rkmessage->rkt && rkt)
+-                rkmessage->rkt = rd_kafka_topic_keep(rkt);
++        // if (!rkmessage->rkt && rkt)
++        //         rkmessage->rkt = rd_kafka_topic_keep(rkt);
+ 
+         if (rktp)
+                 rkmessage->partition = rktp->rktp_partition;
+diff --git a/src/rdkafka_msgset_reader.c b/src/rdkafka_msgset_reader.c
+index 451dd354..2ea3a389 100644
+--- a/src/rdkafka_msgset_reader.c
++++ b/src/rdkafka_msgset_reader.c
+@@ -68,6 +68,7 @@
+ 
+ #include "rdvarint.h"
+ #include "crc32c.h"
++#include <stdint.h>
+ 
+ #if WITH_ZLIB
+ #include "rdgz.h"
+@@ -210,6 +211,11 @@ typedef struct rd_kafka_msgset_reader_s {
+                                     *   Add trailing space. */
+ 
+         rd_kafka_compression_t msetr_compression; /**< Compression codec */
++
++        /* New fields */
++        int32_t msetr_fetch_cnt;
++        TAILQ_HEAD(op_batch_list_head, rd_kafka_op_s) msetr_op_batch_list;
++
+ } rd_kafka_msgset_reader_t;
+ 
+ 
+@@ -257,6 +263,10 @@ static void rd_kafka_msgset_reader_init(rd_kafka_msgset_reader_t *msetr,
+          * moving the messages and events in msetr_rkq to when
+          * parsing is done. */
+         msetr->msetr_par_rkq = par_rkq;
++
++        /* Init the queue for batches */
++        msetr->msetr_fetch_cnt = 0;
++        TAILQ_INIT(&msetr->msetr_op_batch_list);
+ }
+ 
+ 
+@@ -726,7 +736,7 @@ rd_kafka_msgset_reader_msg_v2(rd_kafka_msgset_reader_t *msetr) {
+                 rd_kafkap_bytes_t Value;
+                 rd_kafkap_bytes_t Headers;
+         } hdr;
+-        rd_kafka_op_t *rko;
++        rd_kafka_op_t *rko, *rkos;
+         rd_kafka_msg_t *rkm;
+         /* Only log decoding errors if protocol debugging enabled. */
+         int log_decode_errors =
+@@ -917,12 +927,59 @@ rd_kafka_msgset_reader_msg_v2(rd_kafka_msgset_reader_t *msetr) {
+         rd_kafka_buf_read_ptr(rkbuf, &hdr.Headers.data, hdr.Headers.len);
+ 
+         /* Create op/message container for message. */
+-        rko = rd_kafka_op_new_fetch_msg(
+-            &rkm, rktp, msetr->msetr_tver->version, rkbuf, msetr_pos,
+-            (size_t)RD_KAFKAP_BYTES_LEN(&hdr.Key),
+-            RD_KAFKAP_BYTES_IS_NULL(&hdr.Key) ? NULL : hdr.Key.data,
+-            (size_t)RD_KAFKAP_BYTES_LEN(&hdr.Value),
+-            RD_KAFKAP_BYTES_IS_NULL(&hdr.Value) ? NULL : hdr.Value.data);
++        // rko = rd_kafka_op_new_fetch_msg(
++        //     &rkm, rktp, msetr->msetr_tver->version, rkbuf, msetr_pos,
++        //     (size_t)RD_KAFKAP_BYTES_LEN(&hdr.Key),
++        //     RD_KAFKAP_BYTES_IS_NULL(&hdr.Key) ? NULL : hdr.Key.data,
++        //     (size_t)RD_KAFKAP_BYTES_LEN(&hdr.Value),
++        //     RD_KAFKAP_BYTES_IS_NULL(&hdr.Value) ? NULL : hdr.Value.data);
++
++        /* This is a hack that reproduces rd_kafka_op_new_fetch_msg but with
++        * preallocated memory
++        */
++        /* arguments */
++        int32_t version = msetr->msetr_tver->version;
++        rd_kafka_fetch_pos_t pos = msetr_pos;
++        size_t key_len = (size_t)RD_KAFKAP_BYTES_LEN(&hdr.Key);
++        const void *key = RD_KAFKAP_BYTES_IS_NULL(&hdr.Key) ? NULL : hdr.Key.data;
++        size_t val_len = (size_t)RD_KAFKAP_BYTES_LEN(&hdr.Value);
++        const void *val = RD_KAFKAP_BYTES_IS_NULL(&hdr.Value) ? NULL : hdr.Value.data;
++
++        /* Get the memory */
++        size_t rko_fetch_size = sizeof(*rko) - sizeof(rko->rko_u) + sizeof(rko->rko_u.fetch);
++        rkos = TAILQ_LAST(&msetr->msetr_op_batch_list, op_batch_list_head);
++        rko = (rd_kafka_op_t*) (((uint8_t *) rkos) + (rkos->current_index * rko_fetch_size));
++        rko->rko_type = RD_KAFKA_OP_FETCH;
++
++        /* Init the op */
++        rko->rko_rktp    = rktp; //rd_kafka_toppar_keep(rktp);
++        rko->rko_version = version;
++        rkm              = &rko->rko_u.fetch.rkm;
++
++        /* Since all the ops share the same payload buffer
++         * a refcnt is used on the rkbuf that makes sure all
++         * consume_cb() will have been
++         * called for each of these ops before the rkbuf
++         * and its memory backing buffers are freed. */
++        /* We'll do it at the end of the batch */
++        rko->rko_u.fetch.rkbuf = rkbuf;
++        // rd_kafka_buf_keep(rkbuf);
++
++        rkm->rkm_offset                  = pos.offset;
++        rkm->rkm_u.consumer.leader_epoch = pos.leader_epoch;
++
++        rkm->rkm_key     = (void *)key;
++        rkm->rkm_key_len = key_len;
++
++        rkm->rkm_payload = (void *)val;
++        rkm->rkm_len     = val_len;
++        rko->rko_len     = (int32_t)rkm->rkm_len;
++
++        rkm->rkm_partition = rktp->rktp_partition;
++
++        /* Persistence status is always PERSISTED for consumed messages
++         * since we managed to read the message. */
++        rkm->rkm_status = RD_KAFKA_MSG_STATUS_PERSISTED;
+ 
+         rkm->rkm_broker_id = msetr->msetr_broker_id;
+ 
+@@ -952,10 +1009,19 @@ rd_kafka_msgset_reader_msg_v2(rd_kafka_msgset_reader_t *msetr) {
+ 
+ 
+         /* Enqueue message on temporary queue */
+-        rd_kafka_q_enq(&msetr->msetr_rkq, rko);
++        // rd_kafka_q_enq(&msetr->msetr_rkq, rko);
++        // rd_rkb_dbg(msetr->msetr_rkb,
++        //            MSG,
++        //            "Payload",
++        //            "%s",
++        //            (const char *) rkm->rkm_payload);
++
++
+         msetr->msetr_msgcnt++;
+         msetr->msetr_msg_bytes += rkm->rkm_key_len + rkm->rkm_len;
+ 
++        rkos->current_index++;
++
+         return RD_KAFKA_RESP_ERR_NO_ERROR;
+ 
+ err_parse:
+@@ -1018,6 +1084,7 @@ rd_kafka_msgset_reader_msgs_v2(rd_kafka_msgset_reader_t *msetr) {
+                         return err;
+         }
+ 
++
+         return RD_KAFKA_RESP_ERR_NO_ERROR;
+ 
+ err_parse:
+@@ -1047,6 +1114,7 @@ rd_kafka_msgset_reader_v2(rd_kafka_msgset_reader_t *msetr) {
+             (rkbuf->rkbuf_rkb->rkb_rk->rk_conf.debug & RD_KAFKA_DBG_PROTOCOL)
+                 ? LOG_DEBUG
+                 : 0;
++        rd_kafka_op_t *rkos = NULL;
+ 
+         rd_kafka_buf_read_i64(rkbuf, &hdr.BaseOffset);
+         rd_kafka_buf_read_i32(rkbuf, &hdr.Length);
+@@ -1136,6 +1204,21 @@ rd_kafka_msgset_reader_v2(rd_kafka_msgset_reader_t *msetr) {
+ 
+         msetr->msetr_v2_hdr = &hdr;
+ 
++        /* Here we can handle the messages */
++        int32_t n_batch = hdr.LastOffsetDelta + 1;
++        rd_rkb_dbg(msetr->msetr_rkb,
++                   MSG,
++                   "LastOffsetDelta",
++                   "%d, msgcount: %d, count: %d + %d = %d",
++                   hdr.LastOffsetDelta, msetr->msetr_msgcnt, msetr->msetr_fetch_cnt, hdr.LastOffsetDelta + 1, msetr->msetr_fetch_cnt + hdr.LastOffsetDelta + 1);
++
++        /* Allocate some memory for the batch */
++        rd_kafka_op_t *rko;
++        size_t rko_fetch_size = sizeof(*rko) - sizeof(rko->rko_u) + sizeof(rko->rko_u.fetch);
++        // size_t rko_fetch_size = sizeof(*rko);
++        rkos = rd_calloc(n_batch, rko_fetch_size);
++        TAILQ_INSERT_TAIL(&msetr->msetr_op_batch_list, rkos, rko_link);
++
+         /* Handle compressed MessageSet */
+         if (hdr.Attributes & RD_KAFKA_MSG_ATTR_COMPRESSION_MASK) {
+                 const void *compressed;
+@@ -1181,6 +1264,31 @@ done:
+ 
+         msetr->msetr_v2_hdr = NULL;
+ 
++        msetr->msetr_fetch_cnt += hdr.LastOffsetDelta+1;
++        rd_rkb_dbg(msetr->msetr_rkb,
++                   MSG,
++                   "End of batch",
++                   "Now msgcount: %d, count: %d, rkos.current_index: %d",
++                   msetr->msetr_msgcnt, msetr->msetr_fetch_cnt, rkos ? rkos->current_index : 0);
++        #if ENABLE_DEVEL
++                rd_atomic32_add(&rd_kafka_op_cnt, rkos ? rkos->current_index : 0);
++        #endif
++
++
++        // #if ENABLE_REFCNT_DEBUG
++        // fprintf(stderr,
++        //         "REFCNT DEBUG: %-35s %d +%d: %16p: %s:%d\n",
++        //         "custom",
++        //         rd_atomic32_get((&(rkbuf)->rkbuf_refcnt)),
++        //         rkos->current_index,
++        //         ((&(rkbuf)->rkbuf_refcnt)),
++        //         (__FUNCTION__),
++        //         (__LINE__));
++        // #endif
++        // rd_atomic32_add((&(rkbuf)->rkbuf_refcnt), rkos->current_index);
++
++
++
+         return RD_KAFKA_RESP_ERR_NO_ERROR;
+ 
+ err_parse:
+@@ -1307,6 +1415,24 @@ rd_kafka_msgset_reader(rd_kafka_msgset_reader_t *msetr) {
+ 
+         } while (!err && rd_slice_remains(&rkbuf->rkbuf_reader) > 0);
+ 
++        /* We batch the refcount here
++         * Normally we call rd_kafka_buf_keep(rkbuf) for each message
++         */
++        #if ENABLE_REFCNT_DEBUG
++        // fprintf(stderr, "i am called from rd_kafka_msgset_reader");
++        #endif
++        // #if ENABLE_REFCNT_DEBUG
++        // fprintf(stderr,
++        //         "REFCNT DEBUG: %-35s %d +%d: %16p: %s:%d\n",
++        //         "custom",
++        //         rd_atomic32_get((&(rkbuf)->rkbuf_refcnt)),
++        //         msetr->msetr_fetch_cnt,
++        //         ((&(rkbuf)->rkbuf_refcnt)),
++        //         (__FUNCTION__),
++        //         (__LINE__));
++        // #endif
++        // rd_atomic32_add((&(rkbuf)->rkbuf_refcnt), msetr->msetr_fetch_cnt);
++
+         return err;
+ }
+ 
+@@ -1361,7 +1487,7 @@ rd_kafka_msgset_reader_run(rd_kafka_msgset_reader_t *msetr) {
+         /* Parse MessageSets and messages */
+         err = rd_kafka_msgset_reader(msetr);
+ 
+-        if (unlikely(rd_kafka_q_len(&msetr->msetr_rkq) == 0)) {
++        if (unlikely( msetr->msetr_msgcnt == 0 && rd_kafka_q_len(&msetr->msetr_rkq) == 0)) {
+                 /* The message set didn't contain at least one full message
+                  * or no error was posted on the response queue.
+                  * This means the size limit perhaps was too tight,
+@@ -1425,17 +1551,19 @@ rd_kafka_msgset_reader_run(rd_kafka_msgset_reader_t *msetr) {
+         rd_rkb_dbg(msetr->msetr_rkb, MSG | RD_KAFKA_DBG_FETCH, "CONSUME",
+                    "Enqueue %i %smessage(s) (%" PRId64
+                    " bytes, %d ops) on %s [%" PRId32
+-                   "] fetch queue (qlen %d, v%d, last_offset %" PRId64
+-                   ", %d ctrl msgs, %d aborted msgsets, %s)",
++                   "] (%p) fetch queue (qlen %d, v%d, last_offset %" PRId64
++                   ", %d ctrl msgs, %d aborted msgsets, %s), count is %" PRId32,
+                    msetr->msetr_msgcnt, msetr->msetr_srcname,
+                    msetr->msetr_msg_bytes, rd_kafka_q_len(&msetr->msetr_rkq),
+                    rktp->rktp_rkt->rkt_topic->str, rktp->rktp_partition,
++                   rktp,
+                    rd_kafka_q_len(msetr->msetr_par_rkq),
+                    msetr->msetr_tver->version, last_offset,
+                    msetr->msetr_ctrl_cnt, msetr->msetr_aborted_cnt,
+                    msetr->msetr_compression
+                        ? rd_kafka_compression2str(msetr->msetr_compression)
+-                       : "uncompressed");
++                       : "uncompressed",
++                       msetr->msetr_fetch_cnt);
+ 
+         /* Concat all messages&errors onto the parent's queue
+          * (the partition's fetch queue) */
+@@ -1479,13 +1607,59 @@ rd_kafka_msgset_parse(rd_kafka_buf_t *rkbuf,
+                       const struct rd_kafka_toppar_ver *tver) {
+         rd_kafka_msgset_reader_t msetr;
+         rd_kafka_resp_err_t err;
++        rd_kafka_op_t *rko, *temp, *rkos;
++        rd_kafka_message_t *rkm;
++        rd_kafka_conf_t conf = rktp->rktp_rkt->rkt_rk->rk_conf;
+ 
+         rd_kafka_msgset_reader_init(&msetr, rkbuf, rktp, tver, aborted_txns,
+                                     rktp->rktp_fetchq);
+ 
++
+         /* Parse and handle the message set */
+         err = rd_kafka_msgset_reader_run(&msetr);
+ 
++        /* We serve each message and trigger the callback */
++        size_t rko_fetch_size = sizeof(*rkos) - sizeof(rkos->rko_u) + sizeof(rkos->rko_u.fetch);
++        TAILQ_FOREACH(rkos, &msetr.msetr_op_batch_list, rko_link) {
++            uint32_t batch_size = rkos->current_index;
++            for (uint32_t i = 0; i < batch_size; i++) {
++                rko = (rd_kafka_op_t*) (((uint8_t *) rkos) + (i * rko_fetch_size));
++                rkm = &rko->rko_u.fetch.rkm.rkm_rkmessage;
++                if (conf.consume_cb) {
++                    conf.consume_cb(rkm, conf.opaque);
++                }
++            }
++        }
++
++        /* Processing is done, we can free memory and decrease refcounts */
++        int i = 0;
++
++        /* Destroy a fetch message goes like this:
++         * First we should call rd_kafka_msg_destroy(NULL, &rko->rko_u.fetch.rkm);
++         * but there is nothing to do,
++         * Then we should call rd_kafka_buf_destroy(request) for each message,
++         * which decreases refcount on rkbuf to eventually rd_free shared buf;
++         * we do it in a batch way
++         * We are sure to decrease rkbuf, since it is the one set for all fetch messages
++        */
++        // #if ENABLE_REFCNT_DEBUG
++        // fprintf(stderr, "REFCNT DEBUG: %-35s %d -%d: %16p: %s:%d\n", "custom",
++        //          rd_refcnt_get(&rkbuf->rkbuf_refcnt), msetr.msetr_fetch_cnt, (&rkbuf->rkbuf_refcnt), __FUNCTION__, __LINE__);
++        // #endif
++        if (rd_atomic32_get((&(rkbuf)->rkbuf_refcnt)) <= 0)
++                rd_kafka_buf_destroy_final(rkbuf);
++
++        TAILQ_FOREACH_SAFE(rkos, &msetr.msetr_op_batch_list, rko_link, temp) {
++            free(rkos);
++            i++;
++        }
++        rd_rkb_dbg(msetr.msetr_rkb,
++                   MSG,
++                   "Batches",
++                   "tailq size: %d",
++                   i);
++
++
+         rd_atomic64_add(&rktp->rktp_c.rx_msgs, msetr.msetr_msgcnt);
+         rd_atomic64_add(&rktp->rktp_c.rx_msg_bytes, msetr.msetr_msg_bytes);
+ 
+diff --git a/src/rdkafka_op.c b/src/rdkafka_op.c
+index 5dbbf9c9..89303d36 100644
+--- a/src/rdkafka_op.c
++++ b/src/rdkafka_op.c
+@@ -511,7 +511,8 @@ void rd_kafka_op_destroy(rd_kafka_op_t *rko) {
+                 break;
+         }
+ 
+-        RD_IF_FREE(rko->rko_rktp, rd_kafka_toppar_destroy);
++        if ((rko->rko_type & ~RD_KAFKA_OP_FLAGMASK) != RD_KAFKA_OP_FETCH)
++            RD_IF_FREE(rko->rko_rktp, rd_kafka_toppar_destroy);
+ 
+         RD_IF_FREE(rko->rko_error, rd_kafka_error_destroy);
+ 
+@@ -522,7 +523,7 @@ void rd_kafka_op_destroy(rd_kafka_op_t *rko) {
+                 rd_kafka_assert(NULL, !*"rd_kafka_op_cnt < 0");
+ #endif
+ 
+-        rd_free(rko);
++        if (rko->rko_type != RD_KAFKA_OP_FETCH) rd_free(rko);
+ }
+ 
+ 
+@@ -824,7 +825,7 @@ rd_kafka_op_t *rd_kafka_op_new_fetch_msg(rd_kafka_msg_t **rkmp,
+         rd_kafka_op_t *rko;
+ 
+         rko              = rd_kafka_op_new(RD_KAFKA_OP_FETCH);
+-        rko->rko_rktp    = rd_kafka_toppar_keep(rktp);
++        rko->rko_rktp    = rktp; //rd_kafka_toppar_keep(rktp);
+         rko->rko_version = version;
+         rkm              = &rko->rko_u.fetch.rkm;
+         *rkmp            = rkm;
+diff --git a/src/rdkafka_op.h b/src/rdkafka_op.h
+index e79309aa..ac4adb08 100644
+--- a/src/rdkafka_op.h
++++ b/src/rdkafka_op.h
+@@ -284,6 +284,8 @@ struct rd_kafka_admin_fanout_worker_cbs;
+ 
+ struct rd_kafka_op_s {
+         TAILQ_ENTRY(rd_kafka_op_s) rko_link;
++        uint32_t current_index;
++        rd_bool_t is_start_of_array;
+ 
+         rd_kafka_op_type_t rko_type; /* Internal op type */
+         rd_kafka_event_type_t rko_evtype;

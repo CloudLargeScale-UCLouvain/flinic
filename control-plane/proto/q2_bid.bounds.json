@@ -1,0 +1,22 @@
+{
+  "query": "q2",
+  "source": "`bid`",
+  "message_name": "Q2BidEvent",
+  "max_message_bytes": 22,
+  "fields": [
+    {
+      "field_number": 1,
+      "name": "auction",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    },
+    {
+      "field_number": 2,
+      "name": "price",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    }
+  ]
+}

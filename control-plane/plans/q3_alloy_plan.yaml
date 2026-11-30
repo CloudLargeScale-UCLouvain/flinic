@@ -1,0 +1,26 @@
+auction:
+  num_partitions: 2
+  num_sources: 2
+  partition:
+  - attribute: seller
+    field_type: BIGINT
+  projections:
+  - id
+  - seller
+  selections:
+  - attribute: category
+    value: '10'
+person:
+  num_partitions: 2
+  num_sources: 2
+  partition:
+  - attribute: id
+    field_type: BIGINT
+  projections:
+  - id
+  - name
+  - city
+  - state
+  selections:
+  - attribute: state
+    value: CA|ID|OR

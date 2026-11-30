@@ -1,0 +1,23 @@
+{
+  "query": "q5",
+  "source": "`bid`",
+  "message_name": "Q5BidEvent",
+  "max_message_bytes": 36,
+  "fields": [
+    {
+      "field_number": 1,
+      "name": "auction",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    },
+    {
+      "field_number": 2,
+      "name": "dateTime",
+      "sql_type": "{'type': 'TIMESTAMP_WITHOUT_TIME_ZONE', 'precision': 3, 'kind': 'ROWTIME'}",
+      "protobuf_type": "string",
+      "max_encoded_bytes": 25,
+      "max_payload_bytes": 23
+    }
+  ]
+}

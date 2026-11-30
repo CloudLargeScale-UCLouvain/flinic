@@ -1,0 +1,45 @@
+{
+  "query": "q1",
+  "source": "`bid`",
+  "message_name": "Q1BidEvent",
+  "max_message_bytes": 180,
+  "fields": [
+    {
+      "field_number": 1,
+      "name": "auction",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    },
+    {
+      "field_number": 2,
+      "name": "bidder",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    },
+    {
+      "field_number": 3,
+      "name": "price",
+      "sql_type": "BIGINT",
+      "protobuf_type": "int64",
+      "max_encoded_bytes": 11
+    },
+    {
+      "field_number": 4,
+      "name": "dateTime",
+      "sql_type": "{'type': 'TIMESTAMP_WITHOUT_TIME_ZONE', 'precision': 3, 'kind': 'ROWTIME'}",
+      "protobuf_type": "string",
+      "max_encoded_bytes": 25,
+      "max_payload_bytes": 23
+    },
+    {
+      "field_number": 5,
+      "name": "extra",
+      "sql_type": "VARCHAR(120)",
+      "protobuf_type": "string",
+      "max_encoded_bytes": 122,
+      "max_payload_bytes": 120
+    }
+  ]
+}

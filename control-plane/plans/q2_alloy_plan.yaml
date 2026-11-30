@@ -1,0 +1,10 @@
+bid:
+  num_partitions: 2
+  num_sources: 2
+  partition: []
+  projections:
+  - auction
+  - price
+  selections:
+  - attribute: auction
+    value: 1007|1020|2001|2019|2087

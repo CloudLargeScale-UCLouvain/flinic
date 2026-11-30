@@ -1,0 +1,57 @@
+--- a/bin/config.sh
++++ b/bin/config.sh
+@@ -496,11 +496,11 @@
+         command -v pdsh >/dev/null 2>&1
+         if [[ $? -ne 0 ]]; then
+             for worker in ${WORKERS[@]}; do
+-                ssh -n $FLINK_SSH_OPTS $worker -- "nohup /bin/bash -l \"${FLINK_BIN_DIR}/taskmanager.sh\" \"${CMD}\" &"
++                ssh -n $FLINK_SSH_OPTS $worker -- "nohup /bin/bash \"${FLINK_BIN_DIR}/taskmanager.sh\" \"${CMD}\" &"
+             done
+         else
+             PDSH_SSH_ARGS="" PDSH_SSH_ARGS_APPEND=$FLINK_SSH_OPTS pdsh -w $(IFS=, ; echo "${WORKERS[*]}") \
+-                "nohup /bin/bash -l \"${FLINK_BIN_DIR}/taskmanager.sh\" \"${CMD}\""
++                "nohup /bin/bash \"${FLINK_BIN_DIR}/taskmanager.sh\" \"${CMD}\""
+         fi
+     fi
+ }
+--- a/bin/jobmanager.sh
++++ b/bin/jobmanager.sh
+@@ -72,5 +72,9 @@
+ if [[ $STARTSTOP == "start-foreground" ]]; then
+     exec "${FLINK_BIN_DIR}"/flink-console.sh $ENTRYPOINT "${args[@]}"
+ else
+-    "${FLINK_BIN_DIR}"/flink-daemon.sh $STARTSTOP $ENTRYPOINT "${args[@]}"
++    if [[ -v "JOBMANAGER_CPU" ]]; then
++        sudo chrt -r 50 taskset -c $JOBMANAGER_CPU "${FLINK_BIN_DIR}"/flink-daemon.sh $STARTSTOP $ENTRYPOINT "${args[@]}"
++    else
++        "${FLINK_BIN_DIR}"/flink-daemon.sh $STARTSTOP $ENTRYPOINT "${args[@]}"
++    fi
+ fi
+--- a/bin/taskmanager.sh
++++ b/bin/taskmanager.sh
+@@ -71,10 +71,20 @@
+         # cpubind: 0 1
+         # nodebind: 0 1
+         # membind: 0 1
+-        read -ra NODE_LIST <<< $(numactl --show | grep "^nodebind: ")
+-        for NODE_ID in "${NODE_LIST[@]:1}"; do
+-            # Start a TaskManager for each NUMA node
+-            numactl --membind=$NODE_ID --cpunodebind=$NODE_ID -- "${FLINK_BIN_DIR}"/flink-daemon.sh $STARTSTOP $ENTRYPOINT "${ARGS[@]}"
+-        done
++        # read -ra NODE_LIST <<< $(numactl --show | grep "^nodebind: ")
++        # for NODE_ID in "${NODE_LIST[@]:1}"; do
++        #     # Start a TaskManager for each NUMA node
++        #     numactl --membind=$NODE_ID --cpunodebind=$NODE_ID -- "${FLINK_BIN_DIR}"/flink-daemon.sh $STARTSTOP $ENTRYPOINT "${ARGS[@]}"
++        # done
++
++        if [[ $FLINK_TM_MULTIPLE == "true" ]]; then
++            # Start a TM per core
++            for CPU_ID in $(seq $CPUMIN $CPUMAX); do
++                taskset -c $CPU_ID "${FLINK_BIN_DIR}"/flink-daemon.sh $STARTSTOP $ENTRYPOINT "${ARGS[@]}"
++            done
++        else
++            # Start a single TaskManager on a subset of cores
++            sudo LD_LIBRARY_PATH=$LD_LIBRARY_PATH chrt -r 50 taskset -c $CPUMIN-$CPUMAX "${FLINK_BIN_DIR}"/flink-daemon.sh $STARTSTOP $ENTRYPOINT "${ARGS[@]}"
++        fi
+     fi
+ fi

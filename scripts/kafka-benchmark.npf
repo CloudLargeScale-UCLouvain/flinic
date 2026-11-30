@@ -1,0 +1,48 @@
+%info
+Benchmark Kafka using librdkafka
+
+%late_variables
+storage|processing:PATH={/etinfo/users2/mvanliefde/Research/kafka-rdma}
+smartnic:PATH={/home/mvanliefde/kafka-rdma}
+
+storage,optimized:LIBRDKAFKA_PATH={/etinfo/users2/mvanliefde/Research/librdkafka/install_storage/lib}
+processing,optimized:LIBRDKAFKA_PATH={/etinfo/users2/mvanliefde/Research/librdkafka/install_debug/lib/}
+smartnic,optimized:LIBRDKAFKA_PATH={/home/mvanliefde/librdkafka/install_debug/lib/}
+
+storage,original:LIBRDKAFKA_PATH={/etinfo/users2/mvanliefde/Research/librdkafka/install_storage_original/lib}
+processing,original:LIBRDKAFKA_PATH={/etinfo/users2/mvanliefde/Research/librdkafka/install_host/lib/}
+smartnic,original:LIBRDKAFKA_PATH={/home/mvanliefde/librdkafka-original/install_bf/lib/}
+
+original:FILE={benchmark_original_test}
+optimized:FILE={benchmark_test}
+
+%variables
+FETCH_MIN_BYTES={1,1000,1000000}
+storage:BROKER={localhost}
+storage:BROKER_PORT={9092}
+processing|smartnic:BROKER={10.100.0.1}
+processing|smartnic:BROKER_PORT={9094}
+
+%processing:script@processing
+zsh -c "cd ${PATH} && make -j -B benchmark benchmark_original"
+export LD_LIBRARY_PATH=${LIBRDKAFKA_PATH}:$LD_LIBRARY_PATH
+${PATH}/${FILE} -b ${BROKER}:${BROKER_PORT} -m ${FETCH_MIN_BYTES} -s 10 -x 30
+
+%storage:script@storage
+zsh -c "cd ${PATH} && make -j -B benchmark benchmark_original"
+export LD_LIBRARY_PATH=${LIBRDKAFKA_PATH}:$LD_LIBRARY_PATH
+${PATH}/${FILE} -b ${BROKER}:${BROKER_PORT} -m ${FETCH_MIN_BYTES} -s 10 -x 30
+
+%smartnic:script@smartnic
+zsh -c "cd ${PATH} && make -j -B benchmark benchmark_original "
+export LD_LIBRARY_PATH=${LIBRDKAFKA_PATH}:$LD_LIBRARY_PATH
+${PATH}/${FILE} -b ${BROKER}:${BROKER_PORT} -m ${FETCH_MIN_BYTES} -s 10 -x 30
+
+# sudo LD_LIBRARY_PATH=${LIBRDKAFKA_PATH}:$LD_LIBRARY_PATH perf record -C 4-7 -e task-clock -c 100000 -g --call-graph dwarf -o ${FILE}.data -- chrt -r 50 taskset 0xF0 ${PATH}/${FILE} -b ${BROKER}:${BROKER_PORT} -m ${FETCH_MIN_BYTES} -s 10 -x 30
+
+%config
+timeout=120
+var_lim={THROUGHPUT:0-1500}
+var_names={THROUGHPUT:Throughput}
+var_unit={THROUGHPUT:MB/s}
+

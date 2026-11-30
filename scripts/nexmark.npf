@@ -1,0 +1,447 @@
+%info
+Running Nexmark queries with defined rate
+
+
+%late_variables
+KAFKA_HOME=/etinfo/users2/mvanliefde/Research/kafka
+FLINK_HOME=/etinfo/users2/mvanliefde/Research/flink-dev
+FLINK_BIN=/etinfo/users2/mvanliefde/Research/flink-dev/bin
+CONTROL_PLANE=/etinfo/users2/mvanliefde/Research/kafka-rdma/control-plane
+BF_REPO=/home/mvanliefde/kafka-rdma/
+LIBRDKAFKA_LIB=/home/mvanliefde/librdkafka/install_debug/lib/
+
+GENERATOR_JAR=/etinfo/users2/mvanliefde/Research/kafka-rdma/nexmark-generator/target/flink-examples-1.0-SNAPSHOT.jar
+VENV_SOURCE=/etinfo/users2/mvanliefde/Research/kafka-rdma/.venv
+
+
+CPUMIN=16
+CPUMAX=31
+JOBMANAGER_CPU=15
+
+BATCH_SIZE=32768
+TASKSET=0xFc
+
+// fetch.min.bytes of the ingestion's Kafka consumer (-m)
+FETCH_MIN_BYTES=1
+// JSON buffer capacity of the ingestion, in messages (-c)
+JSON_BATCH_CAPACITY=8192
+
+DURATION=30
+
+// flinic_host: the same ingestion as on @bf, built for x86, on host cores 26-31 (Flink keeps 16-25)
+flinic_host:BIN_NEXMARK_HOST=EXPAND(${NPF_SCRIPT_PATH}/../bin_nexmark)
+flinic_host:LIBRDKAFKA_LIB_HOST=/etinfo/users2/mvanliefde/Research/librdkafka/install_debug/lib
+flinic_host:TASKSET_HOST_INGEST=0xFC000000
+// `flink run -d` returns before the RDMA source listens (both flinic paths wait this long)
+FLINK_RDMA_WARMUP_S=7
+
+%variables
+// RATE is paired with QUERY: single-source and join queries saturate at very different rates
+{
+QUERY={q1,q2,q3,q5,q8,q11}
+RATE={400000,400000,100000,400000,100000,400000}
+// lb: keyed window queries only; q3 needs the co-partition work first
+lb:QUERY={q5,q8,q11}
+lb:RATE={400000,100000,400000}
+}
+PARALLELISM={1,2,4,8}
+lb:PARALLELISM={2,4,8}
+lb:LB_SCHEME={NONE,KG,DKG}
+lb:N_LEARNING=10000
+
+
+%file purge_kafka_topics.sh
+#!/bin/bash
+
+TOPICS=("bid" "auction" "person")
+for topic in "${TOPICS[@]}"; do
+    ${KAFKA_HOME}/bin/kafka-topics.sh --delete --topic $topic --bootstrap-server localhost:9092 &
+done
+wait
+
+echo "=== Verifying topics are fully purged from metadata ==="
+while true; do
+    # Fresh list of existing topics
+    EXISTING_TOPICS=$(${KAFKA_HOME}/bin/kafka-topics.sh --list --bootstrap-server localhost:9092)
+
+    # How many of our topics are still listed
+    REMAINING=$(echo "$EXISTING_TOPICS" | grep -xF -e "bid" -e "auction" -e "person" | wc -l)
+
+    if [ "$REMAINING" -eq 0 ]; then
+        echo "All topics successfully cleared from cluster metadata."
+        break
+    else
+        echo "Waiting for $REMAINING topic(s) to finish deleting on disk..."
+        sleep 2
+    fi
+done
+
+for topic in "${TOPICS[@]}"; do
+    ${KAFKA_HOME}/bin/kafka-topics.sh --create --topic $topic --bootstrap-server localhost:9092 --partitions ${PARALLELISM} &
+    wait
+done
+
+
+%file topic_offset_sum.sh
+# Sum of log-end offsets of a topic: what the generator actually produced, independent of Flink
+topic_offset_sum() {
+    ${KAFKA_HOME}/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic "$1" --time -1 \
+        | awk -F: '{sum += $3} END {print sum + 0}'
+}
+produced_rate() {
+    # $1=start offset $2=end offset $3=elapsed seconds
+    awk -v s="$1" -v e="$2" -v d="$3" 'BEGIN { printf "%.1f", (e - s) / d }'
+}
+
+
+%-remotegen:script@storage autokill=false
+set -x
+
+# Stop all generators and purge the topics
+nohup env FLINK_CONF_DIR=${FLINK_HOME}/conf-storage ${FLINK_BIN}/stop-cluster.sh
+nohup env FLINK_CONF_DIR=${FLINK_HOME}/conf-storage ${FLINK_BIN}/start-cluster.sh
+bash purge_kafka_topics.sh
+echo "EVENT KAFKA_READY"
+
+// remotegen: the generator runs on its own host (@generator) with its own Flink cluster (conf-generator)
+%remotegen:script@generator autokill=false
+set -x
+
+# Restart the generator's Flink cluster
+nohup env FLINK_CONF_DIR=${FLINK_HOME}/conf-generator ${FLINK_BIN}/stop-cluster.sh
+nohup env FLINK_CONF_DIR=${FLINK_HOME}/conf-generator ${FLINK_BIN}/start-cluster.sh
+echo "EVENT GENERATOR_CLUSTER_READY"
+
+%remotegen:script@storage autokill=false waitfor=GENERATOR_CLUSTER_READY
+set -x
+bash purge_kafka_topics.sh
+echo "EVENT KAFKA_READY"
+
+%-remotegen:script@storage jinja waitfor=FLINK_READY
+bid_rate() {
+    {% if QUERY == 'q3' or QUERY == 'q8' %} expr 0 {% else %} expr ${RATE} \* 92 / 100 {% endif %}
+}
+auction_rate() {
+    {% if QUERY == 'q3' or QUERY == 'q8' %} expr ${RATE} \* 60 / 100 {% else %} expr 0 {% endif %}
+}
+person_rate() {
+    {% if QUERY == 'q3' or QUERY == 'q8' %} expr ${RATE} \* 20 / 100 {% else %} expr 0 {% endif %}
+}
+
+echo "RESULT-TARGET-BID-RATE $(expr $(bid_rate) \* ${PARALLELISM})"
+echo "RESULT-TARGET-AUCTION-RATE $(expr $(auction_rate) \* ${PARALLELISM})"
+echo "RESULT-TARGET-PERSON-RATE $(expr $(person_rate) \* ${PARALLELISM})"
+
+
+source topic_offset_sum.sh
+BID_START=$(topic_offset_sum bid)
+AUCTION_START=$(topic_offset_sum auction)
+PERSON_START=$(topic_offset_sum person)
+
+${FLINK_HOME}/bin/flink run -d -p ${PARALLELISM} ${GENERATOR_JAR} --kafkaProducerAddress localhost:9092 --p-bid-source ${PARALLELISM} --p-auction-source ${PARALLELISM} --p-person-source ${PARALLELISM} --bidRate $(bid_rate) --auctionRate $(auction_rate) --personRate $(person_rate)
+echo "EVENT GENERATOR_READY"
+
+# Production measured over the same window as flink_throughput.py
+sleep ${DURATION}
+BID_END=$(topic_offset_sum bid)
+AUCTION_END=$(topic_offset_sum auction)
+PERSON_END=$(topic_offset_sum person)
+
+echo "RESULT-KAFKA-PRODUCED-BID-RATE $(produced_rate $BID_START $BID_END ${DURATION})"
+echo "RESULT-KAFKA-PRODUCED-AUCTION-RATE $(produced_rate $AUCTION_START $AUCTION_END ${DURATION})"
+echo "RESULT-KAFKA-PRODUCED-PERSON-RATE $(produced_rate $PERSON_START $PERSON_END ${DURATION})"
+# lb: this section ends the test (autokill); outlive the NIC and the totals step
+{% if LB_SCHEME %}sleep 30{% endif %}
+
+
+%remotegen:script@generator jinja autokill=false waitfor=FLINK_READY
+bid_rate() {
+    {% if QUERY == 'q3' or QUERY == 'q8' %} expr 0 {% else %} expr ${RATE} \* 92 / 100 {% endif %}
+}
+auction_rate() {
+    {% if QUERY == 'q3' or QUERY == 'q8' %} expr ${RATE} \* 60 / 100 {% else %} expr 0 {% endif %}
+}
+person_rate() {
+    {% if QUERY == 'q3' or QUERY == 'q8' %} expr ${RATE} \* 20 / 100 {% else %} expr 0 {% endif %}
+}
+
+echo "RESULT-TARGET-BID-RATE $(expr $(bid_rate) \* ${PARALLELISM})"
+echo "RESULT-TARGET-AUCTION-RATE $(expr $(auction_rate) \* ${PARALLELISM})"
+echo "RESULT-TARGET-PERSON-RATE $(expr $(person_rate) \* ${PARALLELISM})"
+
+env FLINK_CONF_DIR=${FLINK_HOME}/conf-generator ${FLINK_HOME}/bin/flink run -d -p ${PARALLELISM} ${GENERATOR_JAR} --kafkaProducerAddress 10.101.0.1:9096 --p-bid-source ${PARALLELISM} --p-auction-source ${PARALLELISM} --p-person-source ${PARALLELISM} --bidRate $(bid_rate) --auctionRate $(auction_rate) --personRate $(person_rate)
+echo "EVENT GENERATOR_READY"
+
+sleep ${DURATION}
+
+
+%remotegen:script@storage waitfor=GENERATOR_READY
+source topic_offset_sum.sh
+BID_START=$(topic_offset_sum bid)
+AUCTION_START=$(topic_offset_sum auction)
+PERSON_START=$(topic_offset_sum person)
+
+# Production measured over the same window as flink_throughput.py
+sleep ${DURATION}
+BID_END=$(topic_offset_sum bid)
+AUCTION_END=$(topic_offset_sum auction)
+PERSON_END=$(topic_offset_sum person)
+
+echo "RESULT-KAFKA-PRODUCED-BID-RATE $(produced_rate $BID_START $BID_END ${DURATION})"
+echo "RESULT-KAFKA-PRODUCED-AUCTION-RATE $(produced_rate $AUCTION_START $AUCTION_END ${DURATION})"
+echo "RESULT-KAFKA-PRODUCED-PERSON-RATE $(produced_rate $PERSON_START $PERSON_END ${DURATION})"
+
+
+%file init.sh
+set -x
+sudo killall java
+nohup env FLINK_TM_MULTIPLE=false CPUMIN=${CPUMIN} CPUMAX=${CPUMAX} JOBMANAGER_CPU=${JOBMANAGER_CPU} LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${FLINK_HOME}/lib/ ${FLINK_BIN}/start-cluster.sh
+
+
+%file flink_throughput.py
+import re
+import requests
+import sys
+import time
+
+# Flink-side throughput: increase() of the sources' numRecordsOut in Prometheus over the window
+# (Prometheus, not the REST API, whose cached metrics can return identical values ~10 s apart)
+window = float(sys.argv[1]) if len(sys.argv) > 1 else 30.0
+parallelism = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0
+# Same split as the generator: q3/q8 send 60% auction + 20% person, the others 92% bid
+event_fraction = 0.80 if (len(sys.argv) > 3 and sys.argv[3] in ("q3", "q8")) else 0.92
+PROM = "http://localhost:9090"
+MODE = sys.argv[4] if len(sys.argv) > 4 else ""
+SOURCES = 'flink_taskmanager_job_task_operator_numRecordsOut{operator_name=~"^Source:.*"}'
+
+def per_subtask(expr, prefix):
+    """Prints RESULT-<prefix>-<TABLE>-S<i> per source subtask (a FliNIC source subtask is one NIC queue)."""
+    try:
+        rows = requests.get(PROM + "/api/v1/query", params={"query": "sum by (operator_name, subtask_index) (%s)" % expr}, timeout=5).json()["data"]["result"]
+    except Exception as e:
+        sys.stderr.write("flink_throughput: prometheus %s query: %s\n" % (prefix, e))
+        return
+    for row in rows:
+        m = re.search(r'(?:default_database, |Source:_?)([A-Za-z]+)', row["metric"]["operator_name"])  # label: Source:_bid_1_
+        table = m.group(1).upper() if m else "SRC"
+        print("RESULT-%s-%s-S%s %d" % (prefix, table, row["metric"]["subtask_index"], round(float(row["value"][1]))))
+
+# After the NIC exited: cumulative per-subtask counts, i.e. everything Flink received (window = drain wait).
+if MODE == "totals":
+    time.sleep(window)
+    # last_over_time: the job may have finished (pill delivered) and its series gone stale
+    per_subtask("last_over_time(%s[60s])" % SOURCES, "FLINK-TOTAL")
+    sys.exit(0)
+
+QUERY = 'sum(increase(flink_taskmanager_job_task_operator_numRecordsOut{operator_name=~"^Source:.*"}[%ds]))' % round(window)
+
+time.sleep(window)
+
+try:
+    result = requests.get(PROM + "/api/v1/query", params={"query": QUERY}, timeout=5).json()["data"]["result"]
+    events = float(result[0]["value"][1]) if result else 0.0
+except Exception as e:
+    sys.stderr.write("flink_throughput: prometheus query: %s\n" % e)
+    events = 0.0
+
+throughput = events / window
+print("RESULT-FLINK-EVENTS %d" % round(events))
+print("RESULT-FLINK-THROUGHPUT-MSGS %.1f" % throughput)
+# Per generator instance, comparable to RATE
+print("RESULT-FLINK-RATE-ACHIEVED %.1f" % (throughput / (parallelism * event_fraction)))
+
+# Per-subtask events over the same window; imbalance is computed from the CSV.
+if MODE == "persubtask":
+    per_subtask("increase(%s[%ds])" % (SOURCES, round(window)), "FLINK-SOURCE")
+
+
+%vanilla:script@host jinja autokill=false waitfor=KAFKA_READY
+SCRIPT_DIR=$(pwd)
+bash init.sh
+
+source ${VENV_SOURCE}/bin/activate
+cd ${CONTROL_PLANE}
+export FLINK_HOME=${FLINK_HOME}
+env  AGG_PHASE_STRATEGY=ONE_PHASE  JOBMANAGER_RPC_ADDRESS=localhost EXECUTION_MODE=RUN QUERY=${QUERY} PARALLELISM=${PARALLELISM} python3 ./control-plane.py
+
+echo "EVENT FLINK_READY"
+
+# Flink-side throughput over the DURATION window (also the measurement wait)
+python3 ${SCRIPT_DIR}/flink_throughput.py ${DURATION} ${PARALLELISM} ${QUERY}
+echo "RESULT-SUCCESS 1"
+
+
+%flinic:script@host jinja autokill=false waitfor=KAFKA_READY
+SCRIPT_DIR=$(pwd)
+bash init.sh
+
+# Patch the plan's batch size instead of recompiling the query
+sed -i -E 's/"nthreads": "[0-9]+"/"nthreads": "'${PARALLELISM}'"/' "${CONTROL_PLANE}/plans/${QUERY}_plan_alloyed.json"
+sed -i -E 's/"batch-size": "[0-9]+"/"batch-size": "'${BATCH_SIZE}'"/' "${CONTROL_PLANE}/plans/${QUERY}_plan_alloyed.json"
+
+source ${VENV_SOURCE}/bin/activate
+cd ${CONTROL_PLANE}
+export FLINK_HOME=${FLINK_HOME}
+env JOBMANAGER_RPC_ADDRESS=localhost EXECUTION_MODE=RUN_ALLOY QUERY=${QUERY} PARALLELISM=${PARALLELISM} python3 ./control-plane.py
+
+# let the RDMA source bind its listeners before the NIC connects
+sleep ${FLINK_RDMA_WARMUP_S}
+echo "EVENT FLINK_READY"
+
+# Flink-side throughput over the DURATION window, concurrently with the @bf ingestion
+python3 ${SCRIPT_DIR}/flink_throughput.py ${DURATION} ${PARALLELISM} ${QUERY} {% if LB_SCHEME %}persubtask{% endif %}
+
+
+%flinic:script@bf jinja autokill=false waitfor=FLINK_READY
+targets=(
+    "q1:BID"
+    "q2:BID"
+    "q3:AUCTION"
+    "q3:PERSON"
+    "q5:BID"
+    "q8:AUCTION"
+    "q8:PERSON"
+    "q11:BID"
+)
+count_targets() {
+    printf '%s\n' "${targets[@]}" | grep -c "^$1:"
+}
+
+TASKSET=0xFc
+
+
+BASE_NAME=kafka_ingestion
+LB_ARGS="{% if LB_SCHEME == 'KG' %}-K -L ${N_LEARNING}{% elif LB_SCHEME == 'DKG' %}-D -L ${N_LEARNING}{% endif %}"
+
+if [[ $(count_targets ${QUERY}) -eq 1 ]]; then
+    # Single-source queries only read bids
+    sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB}  chrt -r 50 taskset $TASKSET ${BF_REPO}/bin_nexmark/${BASE_NAME}_${QUERY}_bid -j ${PARALLELISM} -P ${PARALLELISM} -p ${PARALLELISM} -t bid -b 10.100.0.1:9094 -B $BATCH_SIZE -J 200 -R 180 -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} -x ${DURATION} -e 0 ${LB_ARGS}
+    RC=$?
+    if [[ $RC -ne 0 ]]; then
+        echo "WARNING: bid ingestion exited with code $RC" >&2
+    fi
+else
+    # Auction and person sources run concurrently; ports follow each scan's first-port in the alloyed plan
+    if [[ ${QUERY} == q3 ]]; then PERSON_PORT=9061; AUCTION_PORT=8061; else PERSON_PORT=8061; AUCTION_PORT=9061; fi
+    sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB}  chrt -r 50 taskset $TASKSET ${BF_REPO}/bin_nexmark/${BASE_NAME}_${QUERY}_person -f ${PERSON_PORT} -j ${PARALLELISM} -P ${PARALLELISM} -p ${PARALLELISM} -t person -b 10.100.0.1:9094 -B $BATCH_SIZE -J 400 -R 52 -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} -x ${DURATION} -e 0 ${LB_ARGS} &
+    PERSON_PID=$!
+    sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB}  chrt -r 50 taskset $TASKSET ${BF_REPO}/bin_nexmark/${BASE_NAME}_${QUERY}_auction -f ${AUCTION_PORT} -j ${PARALLELISM} -P ${PARALLELISM} -p ${PARALLELISM} -t auction -b 10.100.0.1:9094 -B $BATCH_SIZE -J 800 -R 36  -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} -x ${DURATION} -e 0 ${LB_ARGS} &
+    AUCTION_PID=$!
+    wait $PERSON_PID
+    PERSON_RC=$?
+    wait $AUCTION_PID
+    AUCTION_RC=$?
+    if [[ $PERSON_RC -ne 0 ]]; then
+        echo "WARNING: person ingestion exited with code $PERSON_RC" >&2
+    fi
+    if [[ $AUCTION_RC -ne 0 ]]; then
+        echo "WARNING: auction ingestion exited with code $AUCTION_RC" >&2
+    fi
+    if [[ $PERSON_RC -eq 0 && $AUCTION_RC -eq 0 ]]; then
+        RC=0
+    else
+        RC=1
+    fi
+fi
+
+if [[ $RC -eq 0 ]]; then
+    echo "RESULT-SUCCESS 1"
+else
+    echo "RESULT-SUCCESS 0"
+fi
+echo "EVENT NIC_DONE"
+
+
+%flinic_host:script@host jinja autokill=false waitfor=KAFKA_READY
+SCRIPT_DIR=$(pwd)
+# Same as init.sh, but Flink capped at core 25 (26-31 run the ingestion)
+sudo killall java
+nohup env FLINK_TM_MULTIPLE=false CPUMIN=${CPUMIN} CPUMAX=25 JOBMANAGER_CPU=${JOBMANAGER_CPU} LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${FLINK_HOME}/lib/ ${FLINK_BIN}/start-cluster.sh
+
+# Patch the plan's batch size instead of recompiling the query
+sed -i -E 's/"nthreads": "[0-9]+"/"nthreads": "'${PARALLELISM}'"/' "${CONTROL_PLANE}/plans/${QUERY}_plan_alloyed.json"
+sed -i -E 's/"batch-size": "[0-9]+"/"batch-size": "'${BATCH_SIZE}'"/' "${CONTROL_PLANE}/plans/${QUERY}_plan_alloyed.json"
+
+source ${VENV_SOURCE}/bin/activate
+cd ${CONTROL_PLANE}
+export FLINK_HOME=${FLINK_HOME}
+env JOBMANAGER_RPC_ADDRESS=localhost EXECUTION_MODE=RUN_ALLOY QUERY=${QUERY} PARALLELISM=${PARALLELISM} python3 ./control-plane.py
+
+# Let the RDMA source bind its listeners before the local ingestion connects
+sleep ${FLINK_RDMA_WARMUP_S}
+echo "EVENT FLINK_READY"
+
+python3 ${SCRIPT_DIR}/flink_throughput.py ${DURATION} ${PARALLELISM} ${QUERY} {% if LB_SCHEME %}persubtask{% endif %}
+
+
+%flinic_host:script@host jinja autokill=false waitfor=FLINK_READY
+# Same as %flinic:script@bf, with x86 binaries on host cores 26-31 (RDMA loopback)
+targets=(
+    "q1:BID"
+    "q2:BID"
+    "q3:AUCTION"
+    "q3:PERSON"
+    "q5:BID"
+    "q8:AUCTION"
+    "q8:PERSON"
+    "q11:BID"
+)
+count_targets() {
+    printf '%s\n' "${targets[@]}" | grep -c "^$1:"
+}
+
+BASE_NAME=kafka_ingestion
+LB_ARGS="{% if LB_SCHEME == 'KG' %}-K -L ${N_LEARNING}{% elif LB_SCHEME == 'DKG' %}-D -L ${N_LEARNING}{% endif %}"
+
+if [[ $(count_targets ${QUERY}) -eq 1 ]]; then
+    # Single-source queries only read bids
+    sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB_HOST}  chrt -r 50 taskset ${TASKSET_HOST_INGEST} ${BIN_NEXMARK_HOST}/${BASE_NAME}_${QUERY}_bid -j ${PARALLELISM} -P ${PARALLELISM} -p ${PARALLELISM} -t bid -b 10.100.0.1:9094 -B $BATCH_SIZE -J 200 -R 180 -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} -x ${DURATION} -e 0 ${LB_ARGS}
+    RC=$?
+    if [[ $RC -ne 0 ]]; then
+        echo "WARNING: bid ingestion exited with code $RC" >&2
+    fi
+else
+    # Auction and person sources run concurrently, on the same cores
+    if [[ ${QUERY} == q3 ]]; then PERSON_PORT=9061; AUCTION_PORT=8061; else PERSON_PORT=8061; AUCTION_PORT=9061; fi
+    sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB_HOST}  chrt -r 50 taskset ${TASKSET_HOST_INGEST} ${BIN_NEXMARK_HOST}/${BASE_NAME}_${QUERY}_person -f ${PERSON_PORT} -j ${PARALLELISM} -P ${PARALLELISM} -p ${PARALLELISM} -t person -b 10.100.0.1:9094 -B $BATCH_SIZE -J 400 -R 52 -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} -x ${DURATION} -e 0 ${LB_ARGS} &
+    PERSON_PID=$!
+    sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB_HOST}  chrt -r 50 taskset ${TASKSET_HOST_INGEST} ${BIN_NEXMARK_HOST}/${BASE_NAME}_${QUERY}_auction -f ${AUCTION_PORT} -j ${PARALLELISM} -P ${PARALLELISM} -p ${PARALLELISM} -t auction -b 10.100.0.1:9094 -B $BATCH_SIZE -J 800 -R 36  -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} -x ${DURATION} -e 0 ${LB_ARGS} &
+    AUCTION_PID=$!
+    wait $PERSON_PID
+    PERSON_RC=$?
+    wait $AUCTION_PID
+    AUCTION_RC=$?
+    if [[ $PERSON_RC -ne 0 ]]; then
+        echo "WARNING: person ingestion exited with code $PERSON_RC" >&2
+    fi
+    if [[ $AUCTION_RC -ne 0 ]]; then
+        echo "WARNING: auction ingestion exited with code $AUCTION_RC" >&2
+    fi
+    if [[ $PERSON_RC -eq 0 && $AUCTION_RC -eq 0 ]]; then
+        RC=0
+    else
+        RC=1
+    fi
+fi
+
+if [[ $RC -eq 0 ]]; then
+    echo "RESULT-SUCCESS 1"
+else
+    echo "RESULT-SUCCESS 0"
+fi
+echo "EVENT NIC_DONE"
+
+
+%lb:script@host jinja autokill=false waitfor=NIC_DONE
+# Per-subtask totals once the NIC is gone; 17 s > the 15 s Prometheus scrape interval.
+python3 flink_throughput.py 17 ${PARALLELISM} ${QUERY} totals
+
+
+%config
+timeout=120
+result_append={THROUGHPUT,BYTES,THROUGHPUT-Mb,THROUGHPUT-MSGS,DURATION}
+n_runs=3
+accept_zero={SUCCESS,TARGET-BID-RATE,TARGET-AUCTION-RATE,TARGET-PERSON-RATE,FLINK-THROUGHPUT-MSGS,FLINK-EVENTS,FLINK-RATE-ACHIEVED,FLINK-SOURCE-.*,FLINK-TOTAL-.*,SENT-.*,UNDELIVERED-.*,KAFKA-PRODUCED-BID-RATE,KAFKA-PRODUCED-AUCTION-RATE,KAFKA-PRODUCED-PERSON-RATE}
+
+%import@host    cpuload-v2-host waitfor=GENERATOR_READY  CPUSUM=2 RELATIVE_TIME=1
+%import@bf      cpuload-v2-bf   waitfor=GENERATOR_READY  CPUSUM=2 RELATIVE_TIME=1

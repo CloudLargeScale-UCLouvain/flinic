@@ -1,0 +1,23 @@
+auction:
+  num_partitions: 2
+  num_sources: 2
+  partition:
+  - attribute: seller
+    field_type: BIGINT
+  projections:
+  - seller
+  - dateTime
+  selections: []
+person:
+  num_partitions: 2
+  num_sources: 2
+  partition:
+  - attribute: id
+    field_type: BIGINT
+  - attribute: name
+    field_type: VARCHAR(14)
+  projections:
+  - id
+  - name
+  - dateTime
+  selections: []

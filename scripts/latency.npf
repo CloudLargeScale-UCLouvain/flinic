@@ -1,0 +1,268 @@
+%info
+End-to-end latency, two paths selected by tag:
+  --tags kafka : generator -> Kafka -> LatencyJob            (Flink reads Kafka directly)
+  --tags rdma  : generator -> Kafka -> kafka_ingestion (SmartNIC, LATENCY=1) -> RDMA -> RDMALatencyJob
+Generator and the Flink measurement job run on @host; Kafka on @storage; ingestion on @bf.
+Both emit (now - kafkaTimestamp) ms to the `latency` topic; we drain it to a CSV.
+NOTE: exactly one of --tags kafka / --tags rdma must be passed.
+
+Add `throughput` (AND-combined: --tags kafka,throughput / --tags rdma,throughput) to instead find max
+sustainable throughput for the current FETCH_MIN_BYTES/FETCH_MAX_WAIT_MS/BATCH_SIZE combo: RATE is
+overridden to an overrun value, and two independent checks report what actually got produced/consumed
+(RESULT-KAFKA-PRODUCED-RATE via Kafka offsets, RESULT-FLINK-THROUGHPUT-MSGS via Prometheus numRecordsOut)
+so you can tell whether the pipeline kept up. Use this to pick an operating point, then run the plain
+kafka/rdma tag at RATE = 50% of the measured ceiling for the latency CSV.
+
+%config
+n_runs=1
+timeout=300
+default_repo=local
+accept_zero={SUCCESS,KAFKA-PRODUCED-RATE,FLINK-EVENTS,FLINK-THROUGHPUT-MSGS}
+
+%variables
+RATE={50000}
+// throughput mode: RATE above what the pipeline can sustain, to measure its ceiling (raise PARALLELISM if the generator limits)
+throughput:RATE=200000
+PARALLELISM={1}
+// RDMA pipeline toggles, select the bin_latency/ binary: SELECTION/PROJECTION 1 = on; SHUFFLING 0 = off, 1 = on, 2 = on + DKG
+kafka:SELECTION={0}
+kafka:PROJECTION={0}
+kafka:SHUFFLING={0}
+rdma:SELECTION={0}
+rdma:PROJECTION={0}
+rdma:SHUFFLING={0}
+// throughput mode: one combination, without selection/projection like the vanilla LatencyJob
+rdma,throughput:SELECTION=0
+rdma,throughput:PROJECTION=0
+rdma,throughput:SHUFFLING=0
+// Kafka consumer fetch settings: LatencyJob's KafkaSource (kafka) or the SmartNIC ingestion's consumer (rdma)
+FETCH_MIN_BYTES=[1048576*8388608]
+FETCH_MAX_WAIT_MS={1000}
+// throughput mode: sweep the fetch grid by default
+throughput:FETCH_MIN_BYTES={1,4096,65536}
+throughput:FETCH_MAX_WAIT_MS={1,100,500}
+// Producer-side linger.ms (generator -> Kafka)
+LINGER_MS={5}
+// RDMA path only: ingestion batch size (-B), an upper bound since every Fetch boundary sends; keep >= 16
+BATCH_SIZE=8096 //{16,64,256,1024}
+rdma,throughput:BATCH_SIZE={64,256,1024}  // 16 crashes the receiver at this overrun RATE
+// RDMA path only: JSON buffer capacity in messages (-c)
+JSON_BATCH_CAPACITY=1000
+
+%late_variables
+// ---- Testbed-specific settings ----
+KAFKA_HOME=/etinfo/users2/mvanliefde/Research/kafka
+FLINK_HOME=/etinfo/users2/mvanliefde/Research/flink-dev
+FLINK_BIN=EXPAND(${FLINK_HOME}/bin)
+// Flink cluster core pinning on @host.
+CPUMIN=16
+CPUMAX=31
+JOBMANAGER_CPU=15
+// Kafka bootstrap reachable from @host and @bf (nexmark's cross-host listener).
+KAFKA_BOOTSTRAP=10.100.0.1:9094
+// On @storage, kafka-topics.sh / console-consumer talk to the local broker.
+KAFKA_LOCAL=localhost:9092
+INPUT_TOPIC=fruits-1-lat
+LATENCY_TOPIC=latency
+RDMA_JOB_JAR=/etinfo/users2/mvanliefde/Research/kafka-rdma/flink-components/rdma-job/target/rdma-job-1.0-SNAPSHOT.jar
+GENERATOR_JAR=/etinfo/users2/mvanliefde/Research/kafka-rdma/flink-components/generator/target/generator-1.0-SNAPSHOT.jar
+// throughput mode only: venv providing `requests` for flink_throughput.py
+VENV_SOURCE=/etinfo/users2/mvanliefde/Research/kafka-rdma/.venv
+DURATION=30
+WARMUP=7
+DRAIN=3
+RESULTS_DIR=EXPAND(${NPF_SCRIPT_PATH}/../results-csv/latency)
+// ---- RDMA path (--tags rdma) ----
+// Repo root on the SmartNIC; binaries in ${BF_REPO}/bin_latency/ (compile_latency.sh)
+BF_REPO=/home/mvanliefde/kafka-rdma
+LIBRDKAFKA_LIB=/home/mvanliefde/librdkafka/install_debug/lib/
+TASKSET=0xFc
+// RDMA server address and first port of the Flink-side receiver
+RDMA_SERVER=10.100.0.5
+FIRST_PORT=8061
+// The RDMA slot size (-R / --objectSize) follows PROJECTION, and BATCH_SIZE feeds both -B and --batchSize
+INGEST_THREADS=1
+// DKG (SHUFFLING=2) only: learning-phase length (-L); learned events are not forwarded, so keep it short
+DKG_LEARNING=2000
+
+
+%file create_topics.sh
+#!/bin/bash
+# Assumes the Kafka broker is already running on @storage.
+# Fresh topics; CreateTime is stamped by the generator on @host, where the latency is measured (same clock)
+for t in ${INPUT_TOPIC} ${LATENCY_TOPIC}; do
+    ${KAFKA_HOME}/bin/kafka-topics.sh --delete --topic "$t" --bootstrap-server ${KAFKA_LOCAL} 2>/dev/null
+done
+
+# Wait until both are gone from metadata.
+while ${KAFKA_HOME}/bin/kafka-topics.sh --list --bootstrap-server ${KAFKA_LOCAL} \
+        | grep -xqE "${INPUT_TOPIC}|${LATENCY_TOPIC}"; do
+    echo "Waiting for topic deletion..."
+    sleep 2
+done
+
+${KAFKA_HOME}/bin/kafka-topics.sh --create --topic ${INPUT_TOPIC} \
+    --bootstrap-server ${KAFKA_LOCAL} --partitions ${PARALLELISM} \
+    --config message.timestamp.type=CreateTime
+${KAFKA_HOME}/bin/kafka-topics.sh --create --topic ${LATENCY_TOPIC} \
+    --bootstrap-server ${KAFKA_LOCAL} --partitions 1
+
+
+%file topic_offset_sum.sh
+# Sum of log-end offsets of a topic: what the generator actually produced, independent of Flink
+topic_offset_sum() {
+    ${KAFKA_HOME}/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic "$1" --time -1 \
+        | awk -F: '{sum += $3} END {print sum + 0}'
+}
+produced_rate() {
+    # $1=start offset $2=end offset $3=elapsed seconds
+    awk -v s="$1" -v e="$2" -v d="$3" 'BEGIN { printf "%.1f", (e - s) / d }'
+}
+
+
+%file flink_throughput.py
+import requests
+import sys
+import time
+
+# Flink-side throughput: increase() of the source's numRecordsOut in Prometheus over the measured window
+window = float(sys.argv[1]) if len(sys.argv) > 1 else 30.0
+PROM = "http://localhost:9090"
+QUERY = 'sum(increase(flink_taskmanager_job_task_operator_numRecordsOut{operator_name=~"Source:_Kafka_source|Source:_RDMA_source"}[%ds]))' % round(window)
+
+time.sleep(window)
+
+try:
+    result = requests.get(PROM + "/api/v1/query", params={"query": QUERY}, timeout=5).json()["data"]["result"]
+    events = float(result[0]["value"][1]) if result else 0.0
+except Exception as e:
+    sys.stderr.write("flink_throughput: prometheus query: %s\n" % e)
+    events = 0.0
+
+throughput = events / window
+print("RESULT-FLINK-EVENTS %d" % round(events))
+print("RESULT-FLINK-THROUGHPUT-MSGS %.1f" % throughput)
+
+
+%script@storage autokill=false
+bash create_topics.sh
+echo "EVENT KAFKA_READY"
+
+
+%script@host autokill=false waitfor=KAFKA_READY
+# Shared: fresh Flink cluster on @host, pinned to cores CPUMIN..CPUMAX (JM on JOBMANAGER_CPU).
+sudo killall java
+nohup env FLINK_TM_MULTIPLE=false CPUMIN=${CPUMIN} CPUMAX=${CPUMAX} JOBMANAGER_CPU=${JOBMANAGER_CPU} LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${FLINK_HOME}/lib/ ${FLINK_BIN}/start-cluster.sh
+sleep 5
+echo "EVENT FLINK_UP"
+
+
+%kafka:script@host autokill=false waitfor=FLINK_UP
+# Kafka-direct measurement. Its source uses latest() offsets, so it must be up before producing.
+${FLINK_BIN}/flink run -d -p ${PARALLELISM} -c LatencyJob ${RDMA_JOB_JAR} \
+    --bootstrapServers ${KAFKA_BOOTSTRAP} \
+    --inputTopic ${INPUT_TOPIC} \
+    --outputTopic ${LATENCY_TOPIC} \
+    --fetchMinBytes ${FETCH_MIN_BYTES} \
+    --fetchMaxWaitMs ${FETCH_MAX_WAIT_MS}
+sleep ${WARMUP}
+echo "EVENT READY_TO_GENERATE"
+
+
+%rdma:script@host jinja autokill=false waitfor=FLINK_UP
+# RDMA measurement job, must listen before the ingestion connects; objectSize/batchSize match -R/-B
+${FLINK_BIN}/flink run -d -p ${PARALLELISM} -c RDMALatencyJob ${RDMA_JOB_JAR} \
+    --address ${RDMA_SERVER} \
+    --firstPort ${FIRST_PORT} \
+    --batchSize ${BATCH_SIZE} \
+    --objectSize {% if PROJECTION|int == 0 %}512{% else %}32{% endif %} \
+    --smartNicThreads ${INGEST_THREADS} \
+    --bootstrapServers ${KAFKA_BOOTSTRAP} \
+    --outputTopic ${LATENCY_TOPIC}
+sleep ${WARMUP}
+echo "EVENT RDMA_READER_UP"
+
+
+%rdma:script@bf jinja autokill=false waitfor=RDMA_READER_UP
+set -x
+# SmartNIC ingestion: binary chosen from the toggles (compile_latency.sh); DKG is the runtime -D flag
+BASE_NAME=kafka_ingestion
+suffix=""
+{% if SELECTION|int == 0 %} suffix="${suffix}_noselection" {% endif %}
+{% if PROJECTION|int == 0 %} suffix="${suffix}_noprojection" {% endif %}
+{% if SHUFFLING|int == 0 %} suffix="${suffix}_noshuffle" {% endif %}
+INGESTION_BIN="${BF_REPO}/bin_latency/${BASE_NAME}${suffix}"
+if [ ! -x "${INGESTION_BIN}" ]; then
+    echo "ERROR: ingestion binary not found: ${INGESTION_BIN} (run compile_latency.sh on the NIC)" >&2
+    exit 1
+fi
+echo "Using ingestion binary: ${INGESTION_BIN}"
+# -R follows PROJECTION like --objectSize; -x = DURATION so the last flush lands before the receiver stops
+sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB} chrt -r 50 taskset ${TASKSET} ${INGESTION_BIN} \
+    -b ${KAFKA_BOOTSTRAP} -t ${INPUT_TOPIC} \
+    -j ${INGEST_THREADS} -P ${PARALLELISM} -p ${PARALLELISM} \
+    -B ${BATCH_SIZE} -R {% if PROJECTION|int == 0 %}512{% else %}32{% endif %} -f ${FIRST_PORT} -J 400 -e 0 \
+    -w ${FETCH_MAX_WAIT_MS} -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} \
+    {% if SHUFFLING|int == 2 %}-D -L ${DKG_LEARNING}{% endif %} \
+    -x ${DURATION} &
+echo "EVENT READY_TO_GENERATE"
+wait
+
+
+%script@host jinja autokill=false waitfor=READY_TO_GENERATE
+set -x
+# Shared: rate-limited generator -> input topic. --rate is records/s across subtasks.
+${FLINK_BIN}/flink run -d -p ${PARALLELISM} ${GENERATOR_JAR} \
+    --host ${KAFKA_BOOTSTRAP} \
+    --topic ${INPUT_TOPIC} \
+    --type fruits \
+    --rate ${RATE} \
+    --lingerMs ${LINGER_MS}
+
+echo "Generating at ${RATE} rec/s for ${DURATION}s..."
+{% if throughput %}
+# Prometheus-based consumption-rate check; its internal sleep(window) doubles as the wait here.
+source ${VENV_SOURCE}/bin/activate
+python3 flink_throughput.py ${DURATION}
+{% else %}
+sleep ${DURATION}
+{% endif %}
+
+# Stop producing and tear the cluster down, so the latency topic goes idle for the drain
+sleep ${DRAIN}
+nohup env FLINK_TM_MULTIPLE=false CPUMIN=${CPUMIN} CPUMAX=${CPUMAX} ${FLINK_BIN}/stop-cluster.sh
+
+echo "EVENT GEN_DONE"
+
+
+%throughput:script@storage jinja waitfor=READY_TO_GENERATE autokill=false
+# Offset-based production rate, concurrently with the consumption check on @host
+source topic_offset_sum.sh
+START=$(topic_offset_sum ${INPUT_TOPIC})
+sleep ${DURATION}
+END=$(topic_offset_sum ${INPUT_TOPIC})
+echo "RESULT-KAFKA-PRODUCED-RATE $(produced_rate $START $END ${DURATION})"
+
+
+%script@storage jinja waitfor=GEN_DONE
+mkdir -p ${RESULTS_DIR}
+# Variant label: "vanilla", or "rdma" + toggle suffix (_dkg = runtime -D flag)
+{% if rdma %}
+suffix=""
+{% if SELECTION|int == 0 %} suffix="${suffix}_noselection" {% endif %}
+{% if PROJECTION|int == 0 %} suffix="${suffix}_noprojection" {% endif %}
+{% if SHUFFLING|int == 0 %} suffix="${suffix}_noshuffle" {% endif %}
+{% if SHUFFLING|int == 2 %} suffix="${suffix}_dkg" {% endif %}
+LABEL="rdma${suffix}"
+{% else %}
+LABEL="vanilla"
+{% endif %}
+OUT=${RESULTS_DIR}/latency-${LABEL}-rate${RATE}-fmb${FETCH_MIN_BYTES}-fmw${FETCH_MAX_WAIT_MS}-linger${LINGER_MS}-batch${BATCH_SIZE}.csv
+
+# Drain the latency topic (one value in ms per line); the outer timeout caps it
+timeout 60 ${KAFKA_HOME}/bin/kafka-console-consumer.sh --bootstrap-server ${KAFKA_LOCAL} \
+    --topic ${LATENCY_TOPIC} --from-beginning --timeout-ms 5000 2>/dev/null > "$OUT" || true
+
+N=$(wc -l < "$OUT")
+echo "Wrote $N latency samples to $OUT"
+echo "RESULT-SUCCESS 1"

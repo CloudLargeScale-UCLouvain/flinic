@@ -1,0 +1,9 @@
+syntax = "proto3";
+option java_package = "be.uclouvain.flink.connector.rdma.protobuf";
+
+message Q3PersonEvent {
+  int64 id = 1;
+  string name = 2;
+  string city = 3;
+  string state = 4;
+}

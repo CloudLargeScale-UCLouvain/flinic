@@ -1,0 +1,113 @@
+{
+  "flinkVersion": "1.20",
+  "nodes": [
+    {
+      "id": 1,
+      "type": "stream-exec-table-source-scan_1",
+      "scanTableSource": {
+        "table": {
+          "identifier": "`alloy_catalog`.`alloy_database`.`bid`",
+          "resolvedTable": {
+            "schema": {
+              "columns": [
+                {
+                  "name": "auction",
+                  "dataType": "BIGINT"
+                },
+                {
+                  "name": "price",
+                  "dataType": "BIGINT"
+                }
+              ],
+              "watermarkSpecs": []
+            },
+            "partitionKeys": [],
+            "options": {
+              "connector": "rdma",
+              "address": "localhost",
+              "first-port": "8061",
+              "batch-size": "32768",
+              "object-size": "128",
+              "nthreads": "8",
+              "query": "q2"
+            }
+          }
+        }
+      },
+      "outputType": {
+        "type": "ROW",
+        "fields": [
+          {
+            "name": "auction",
+            "fieldType": "BIGINT"
+          },
+          {
+            "name": "price",
+            "fieldType": "BIGINT"
+          }
+        ]
+      },
+      "description": "TableSourceScan(table=[[default_catalog, default_database, bid, watermark=[-(dateTime, 4000:INTERVAL SECOND)], idletimeout=[1000], watermarkEmitStrategy=[on-periodic]]], fields=[auction, bidder, price, dateTime, extra])",
+      "inputProperties": []
+    },
+    {
+      "id": 3,
+      "type": "stream-exec-sink_1",
+      "configuration": {
+        "table.exec.sink.keyed-shuffle": "AUTO",
+        "table.exec.sink.not-null-enforcer": "ERROR",
+        "table.exec.sink.rowtime-inserter": "ENABLED",
+        "table.exec.sink.type-length-enforcer": "IGNORE",
+        "table.exec.sink.upsert-materialize": "AUTO"
+      },
+      "dynamicTableSink": {
+        "table": {
+          "identifier": "`default_catalog`.`default_database`.`nexmark_q2`",
+          "resolvedTable": {
+            "schema": {
+              "columns": [
+                {
+                  "name": "auction",
+                  "dataType": "BIGINT"
+                },
+                {
+                  "name": "price",
+                  "dataType": "BIGINT"
+                }
+              ],
+              "watermarkSpecs": []
+            },
+            "partitionKeys": [],
+            "options": {
+              "connector": "blackhole"
+            }
+          }
+        }
+      },
+      "inputChangelogMode": [
+        "INSERT"
+      ],
+      "inputProperties": [
+        {
+          "requiredDistribution": {
+            "type": "UNKNOWN"
+          },
+          "damBehavior": "PIPELINED",
+          "priority": 0
+        }
+      ],
+      "outputType": "ROW<`auction` BIGINT, `price` BIGINT>",
+      "description": "Sink(table=[default_catalog.default_database.nexmark_q2], fields=[auction, price])"
+    }
+  ],
+  "edges": [
+    {
+      "source": 1,
+      "target": 3,
+      "shuffle": {
+        "type": "FORWARD"
+      },
+      "shuffleMode": "PIPELINED"
+    }
+  ]
+}

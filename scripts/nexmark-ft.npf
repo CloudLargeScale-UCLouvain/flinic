@@ -1,0 +1,249 @@
+%info
+Fault tolerance of FliNIC: q3 with checkpoints, the TaskManager is killed mid-run and must come back
+on its own; the committed output must equal a batch reference over the same Kafka data.
+Timeline (seconds after GENERATOR_READY): kill at KILL_AT (0 = no kill), generator stops at
+GEN_DURATION, output verified at GEN_DURATION + DRAIN.
+
+%late_variables
+KAFKA_HOME=/etinfo/users2/mvanliefde/Research/kafka
+FLINK_HOME=/etinfo/users2/mvanliefde/Research/flink-dev
+FLINK_BIN=/etinfo/users2/mvanliefde/Research/flink-dev/bin
+FLINK_CONF_FT=/etinfo/users2/mvanliefde/Research/flink-dev/conf-ft
+CONTROL_PLANE=/etinfo/users2/mvanliefde/Research/kafka-rdma/control-plane
+FT_SCRIPTS=EXPAND(${NPF_SCRIPT_PATH}/ft)
+BF_REPO=/home/mvanliefde/kafka-rdma/
+LIBRDKAFKA_LIB=/home/mvanliefde/librdkafka/install_debug/lib/
+GENERATOR_JAR=/etinfo/users2/mvanliefde/Research/kafka-rdma/nexmark-generator/target/flink-examples-1.0-SNAPSHOT.jar
+VENV_SOURCE=/etinfo/users2/mvanliefde/Research/kafka-rdma/.venv
+
+CPUMIN=16
+CPUMAX=31
+JOBMANAGER_CPU=15
+BATCH_SIZE=32768
+TASKSET=0xFc
+FETCH_MIN_BYTES=1
+JSON_BATCH_CAPACITY=8192
+
+FT_DIR=/tmp/flinic-ft
+
+%variables
+// --tags vanilla: same job on stock Flink reading Kafka directly (no SmartNIC)
+vanilla:SYSTEM=vanilla
+-vanilla:SYSTEM=flinic
+QUERY=q3
+// q3 outputs ~30 rows per auction, so the rate stays low enough for both outputs to fit on disk
+RATE=5000
+PARALLELISM=4
+KILL_AT=60
+CKPT_INTERVAL=10s
+GEN_DURATION=120
+// person ids sharing one hot seller (generator default 100): q3's output pulses every HOT_SELLER_BATCH*50/(RATE/5) s
+HOT_SELLER_BATCH=100
+// Watermark bound for windowed queries: event time runs ~45x wall time, so 4 s would drop records
+WM_DELAY_S=300
+DRAIN=40
+
+
+%file purge_kafka_topics.sh
+#!/bin/bash
+TOPICS=("bid" "auction" "person")
+for topic in "${TOPICS[@]}"; do
+    ${KAFKA_HOME}/bin/kafka-topics.sh --delete --topic $topic --bootstrap-server localhost:9092 &
+done
+wait
+while true; do
+    EXISTING_TOPICS=$(${KAFKA_HOME}/bin/kafka-topics.sh --list --bootstrap-server localhost:9092)
+    REMAINING=$(echo "$EXISTING_TOPICS" | grep -xF -e "bid" -e "auction" -e "person" | wc -l)
+    if [ "$REMAINING" -eq 0 ]; then
+        break
+    fi
+    echo "Waiting for $REMAINING topic(s) to finish deleting on disk..."
+    sleep 2
+done
+for topic in "${TOPICS[@]}"; do
+    ${KAFKA_HOME}/bin/kafka-topics.sh --create --topic $topic --bootstrap-server localhost:9092 --partitions ${PARALLELISM}
+done
+
+%file topic_offset_sum.sh
+topic_offset_sum() {
+    ${KAFKA_HOME}/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic "$1" --time -1 \
+        | awk -F: '{sum += $3} END {print sum + 0}'
+}
+
+
+// ---- Generator (remotegen: own Flink cluster on @generator, Kafka on @storage) ----
+%script@generator autokill=false
+nohup env FLINK_CONF_DIR=${FLINK_HOME}/conf-generator ${FLINK_BIN}/stop-cluster.sh
+nohup env FLINK_CONF_DIR=${FLINK_HOME}/conf-generator ${FLINK_BIN}/start-cluster.sh
+echo "EVENT GENERATOR_CLUSTER_READY"
+
+%script@storage autokill=false waitfor=GENERATOR_CLUSTER_READY
+bash purge_kafka_topics.sh
+echo "EVENT KAFKA_READY"
+
+%script@generator autokill=false waitfor=FLINK_READY
+# Same source split as nexmark.npf: q3 reads auctions + persons, q11 only bids.
+if [ "${QUERY}" = q11 ]; then
+    BID_RATE=$(expr ${RATE} \* 92 / 100); AUCTION_RATE=0; PERSON_RATE=0
+else
+    BID_RATE=0; AUCTION_RATE=$(expr ${RATE} \* 60 / 100); PERSON_RATE=$(expr ${RATE} \* 20 / 100)
+fi
+echo "RESULT-TARGET-BID-RATE $(expr $BID_RATE \* ${PARALLELISM})"
+echo "RESULT-TARGET-AUCTION-RATE $(expr $AUCTION_RATE \* ${PARALLELISM})"
+echo "RESULT-TARGET-PERSON-RATE $(expr $PERSON_RATE \* ${PARALLELISM})"
+env FLINK_CONF_DIR=${FLINK_HOME}/conf-generator ${FLINK_BIN}/flink run -d -p ${PARALLELISM} ${GENERATOR_JAR} --kafkaProducerAddress 10.101.0.1:9096 --p-bid-source ${PARALLELISM} --p-auction-source ${PARALLELISM} --p-person-source ${PARALLELISM} --bidRate $BID_RATE --auctionRate $AUCTION_RATE --personRate $PERSON_RATE --hotSellerBatch ${HOT_SELLER_BATCH}
+echo "EVENT GENERATOR_READY"
+sleep ${GEN_DURATION}
+# Bounded input: the reference job reads exactly what is in Kafka after this.
+# REST, not `flink cancel`: the CLI hits a commons-cli NoSuchMethodError on this install.
+for jid in $(curl -s http://localhost:8081/jobs/overview | python3 -c 'import json,sys; print(" ".join(j["jid"] for j in json.load(sys.stdin)["jobs"] if j["state"] == "RUNNING"))'); do
+    curl -s -X PATCH "http://localhost:8081/jobs/$jid?mode=cancel"
+done
+echo "EVENT GENERATOR_STOPPED"
+
+%script@storage autokill=false waitfor=GENERATOR_STOPPED
+sleep 5
+source topic_offset_sum.sh
+echo "RESULT-KAFKA-END-AUCTION $(topic_offset_sum auction)"
+echo "RESULT-KAFKA-END-PERSON $(topic_offset_sum person)"
+echo "RESULT-KAFKA-END-BID $(topic_offset_sum bid)"
+
+
+// ---- Flink (FT cluster config + q3 job with checkpoints, FliNIC or vanilla) ----
+%script@host autokill=false waitfor=KAFKA_READY
+SCRIPT_DIR=$(pwd)
+sudo killall java
+sleep 1
+sudo rm -rf ${FT_DIR}
+mkdir -p ${FT_DIR}
+
+# FT cluster config: full restarts (the NIC session spans every source subtask) and fast TM-loss detection.
+rm -rf ${FLINK_CONF_FT}
+cp -r ${FLINK_HOME}/conf ${FLINK_CONF_FT}
+sed -i 's/failover-strategy: region/failover-strategy: full/' ${FLINK_CONF_FT}/config.yaml
+printf 'heartbeat.interval: 1000\nheartbeat.timeout: 5000\n' >> ${FLINK_CONF_FT}/config.yaml
+nohup env FLINK_CONF_DIR=${FLINK_CONF_FT} FLINK_TM_MULTIPLE=false CPUMIN=${CPUMIN} CPUMAX=${CPUMAX} JOBMANAGER_CPU=${JOBMANAGER_CPU} LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${FLINK_HOME}/lib/ ${FLINK_BIN}/start-cluster.sh
+
+source ${VENV_SOURCE}/bin/activate
+cd ${CONTROL_PLANE}
+export FLINK_HOME=${FLINK_HOME}
+if [ "${SYSTEM}" = vanilla ]; then
+    # Same sink, Kafka sources in Flink; compiled into FT_DIR so the regular plan stays untouched.
+    python3 make_ft_plan.py --vanilla ${QUERY} ${FT_DIR}/out ${FT_DIR}/tables.sql ${WM_DELAY_S}
+    env CHECKPOINT_INTERVAL="${CKPT_INTERVAL}" CHECKPOINT_DIR=file://${FT_DIR}/checkpoints TABLES_FILE=${FT_DIR}/tables.sql ORIGINAL_PLAN=${FT_DIR}/plan_original.json JOBMANAGER_RPC_ADDRESS=localhost EXECUTION_MODE=RUN QUERY=${QUERY} PARALLELISM=${PARALLELISM} python3 ./control-plane.py
+else
+    python3 make_ft_plan.py ${QUERY} ${FT_DIR}/out ${PARALLELISM} ${BATCH_SIZE} ${WM_DELAY_S}
+    env CHECKPOINT_INTERVAL="${CKPT_INTERVAL}" CHECKPOINT_DIR=file://${FT_DIR}/checkpoints ALLOY_PLAN=plans/${QUERY}_ft_plan_alloyed.json JOBMANAGER_RPC_ADDRESS=localhost EXECUTION_MODE=RUN_ALLOY QUERY=${QUERY} PARALLELISM=${PARALLELISM} python3 ./control-plane.py
+fi
+echo "EVENT FLINK_READY"
+
+
+// TaskManager supervisor, standing in for the resource manager (YARN/K8s) of a standalone cluster.
+%script@host autokill=false waitfor=GENERATOR_READY
+T0=$(date +%s)
+while true; do
+    if ! pgrep -f '[T]askManagerRunner' > /dev/null; then
+        echo "TaskManager down at t=$(expr $(date +%s) - $T0), relaunching"
+        nohup env FLINK_CONF_DIR=${FLINK_CONF_FT} FLINK_TM_MULTIPLE=false CPUMIN=${CPUMIN} CPUMAX=${CPUMAX} LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${FLINK_HOME}/lib/ ${FLINK_BIN}/taskmanager.sh start
+        echo "RESULT-TM-RESTART-T $(expr $(date +%s) - $T0)"
+        sleep 3
+    fi
+    sleep 0.5
+done
+
+%script@host autokill=false waitfor=GENERATOR_READY
+if [ ${KILL_AT} -gt 0 ]; then
+    sleep ${KILL_AT}
+    echo "Killing the TaskManager"
+    sudo pkill -9 -f '[T]askManagerRunner'
+    echo "RESULT-KILL-T ${KILL_AT}"
+fi
+
+%script@host autokill=false waitfor=GENERATOR_READY
+unbuffer python3 ${FT_SCRIPTS}/flink_timeseries.py
+
+
+// ---- Verification: committed output vs batch reference, then end of the test ----
+%script@host waitfor=GENERATOR_READY
+sleep $(( ${GEN_DURATION} + ${DRAIN} ))
+REST=http://localhost:8081
+JID=$(curl -s $REST/jobs/overview | python3 -c 'import json,sys; print(next(j["jid"] for j in json.load(sys.stdin)["jobs"] if j["state"] == "RUNNING"))')
+# Three more checkpoints: every row of the drained input sits in a committed (rolled) file.
+target=$(expr $(curl -s $REST/jobs/$JID/checkpoints | python3 -c 'import json,sys; print(json.load(sys.stdin)["counts"]["completed"])') + 3)
+for i in $(seq 1 60); do
+    done_ckpts=$(curl -s $REST/jobs/$JID/checkpoints | python3 -c 'import json,sys; print(json.load(sys.stdin)["counts"]["completed"])')
+    [ "$done_ckpts" -ge "$target" ] && break
+    sleep 1
+done
+curl -s $REST/jobs/$JID/checkpoints | python3 -c '
+import json,sys
+c = json.load(sys.stdin)
+print("RESULT-FT-CKPTS-COMPLETED", c["counts"]["completed"])
+print("RESULT-FT-CKPTS-FAILED", c["counts"]["failed"])
+s = c["summary"]["end_to_end_duration"]
+print("RESULT-FT-CKPT-DURATION-AVG", s["avg"])
+print("RESULT-FT-CKPT-DURATION-MAX", s["max"])'
+# Event-time windows (q11): the reference keeps only the windows this job could close.
+python3 ${FT_SCRIPTS}/window_watermark.py $JID ${FT_DIR}/wm_ts
+curl -s -X PATCH "$REST/jobs/$JID?mode=cancel"
+# The reference needs the slots, and must not race a job still writing.
+for i in $(seq 1 60); do
+    [ "$(curl -s $REST/jobs/$JID | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')" = "CANCELED" ] && break
+    sleep 1
+done
+
+if [ -f ${FT_SCRIPTS}/${QUERY}_reference.py ]; then
+    # Batch Flink rejects session group windows (q11): compute the reference from the topic itself.
+    ${KAFKA_HOME}/bin/kafka-console-consumer.sh --bootstrap-server 10.100.0.1:9094 --topic bid --from-beginning --timeout-ms 20000 > ${FT_DIR}/bids.jsonl 2>/dev/null
+    mkdir -p ${FT_DIR}/ref
+    python3 ${FT_SCRIPTS}/${QUERY}_reference.py ${FT_DIR}/bids.jsonl ${FT_DIR}/wm_ts ${FT_DIR}/ref
+else
+    sed -e "s|@PARALLELISM@|${PARALLELISM}|" -e "s|@REF_DIR@|${FT_DIR}/ref|" -e "s|@WM_TS@|$(cat ${FT_DIR}/wm_ts 2>/dev/null)|" ${FT_SCRIPTS}/${QUERY}_reference.sql > ${FT_DIR}/reference.sql
+    env FLINK_CONF_DIR=${FLINK_CONF_FT} ${FLINK_BIN}/sql-client.sh -j ${CONTROL_PLANE}/flink-sql-connector-kafka-3.3.0-1.20.jar -f ${FT_DIR}/reference.sql
+fi
+sudo du -sh ${FT_DIR}/out ${FT_DIR}/ref
+sudo python3 ${FT_SCRIPTS}/compare_outputs.py ${FT_DIR}/out ${FT_DIR}/ref ${FT_DIR}
+echo "EVENT FT_DONE"
+sleep 3
+
+
+// ---- FliNIC ingestion on @bf, relaunched on exit code 3 (session lost) ----
+%-vanilla:script@bf autokill=false waitfor=FLINK_READY
+sudo killall -9 -q kafka_ingestion_${QUERY}_auction kafka_ingestion_${QUERY}_person kafka_ingestion_${QUERY}_bid
+DEADLINE=$(expr $(date +%s) + ${GEN_DURATION} + ${DRAIN} + 120)
+supervise() {
+    # $1 name, rest: ingestion command
+    local name=$1; shift
+    local restarts=0
+    while [ $(date +%s) -lt $DEADLINE ]; do
+        sudo LD_LIBRARY_PATH=${LIBRDKAFKA_LIB} chrt -r 50 taskset ${TASKSET} "$@"
+        rc=$?
+        echo "[$name] ingestion exited with code $rc at $(date +%s)"
+        [ $rc -eq 3 ] || break
+        restarts=$(expr $restarts + 1)
+        sleep 0.5
+    done
+    echo "RESULT-NIC-RESTARTS-$name $restarts"
+}
+COMMON="-j ${PARALLELISM} -P ${PARALLELISM} -p ${PARALLELISM} -b 10.100.0.1:9094 -B ${BATCH_SIZE} -m ${FETCH_MIN_BYTES} -c ${JSON_BATCH_CAPACITY} -x 0 -e 0"
+if [ "${QUERY}" = q11 ]; then
+    # Single bid source on 8061 (control 8060), flags as in nexmark.npf.
+    supervise BID ${BF_REPO}/bin_nexmark/kafka_ingestion_${QUERY}_bid -t bid -f 8061 -C 8060 -J 200 -R 180 $COMMON &
+else
+    # Ports follow the alloyed q3 plan: auction source on 8061 (control 8060), person on 9061 (control 9060).
+    supervise AUCTION ${BF_REPO}/bin_nexmark/kafka_ingestion_${QUERY}_auction -t auction -f 8061 -C 8060 -J 800 -R 36 $COMMON &
+    supervise PERSON ${BF_REPO}/bin_nexmark/kafka_ingestion_${QUERY}_person -t person -f 9061 -C 9060 -J 400 -R 52 $COMMON &
+fi
+wait
+
+%script@bf autokill=false waitfor=FT_DONE
+sudo killall -9 -q kafka_ingestion_${QUERY}_auction kafka_ingestion_${QUERY}_person kafka_ingestion_${QUERY}_bid
+
+
+%config
+timeout=600
+n_runs=1
+accept_zero={KILL-T,TM-RESTART-T,NIC-RESTARTS-AUCTION,NIC-RESTARTS-PERSON,NIC-RESTARTS-BID,FT-LATE-DROPPED,KAFKA-END-AUCTION,KAFKA-END-PERSON,KAFKA-END-BID,TARGET-BID-RATE,TARGET-AUCTION-RATE,TARGET-PERSON-RATE,FT-NUM-RESTARTS,FT-MISSING,FT-EXTRA,FT-EQUAL,FT-CKPTS-FAILED}
+
+%import@host    cpuload-v2-host waitfor=GENERATOR_READY  CPUSUM=2 RELATIVE_TIME=1
+%import@bf      cpuload-v2-bf   waitfor=GENERATOR_READY  CPUSUM=2 RELATIVE_TIME=1

@@ -1,0 +1,74 @@
+diff --git a/flink-runtime/src/main/java/org/apache/flink/runtime/state/AbstractKeyedStateBackend.java b/flink-runtime/src/main/java/org/apache/flink/runtime/state/AbstractKeyedStateBackend.java
+index 6225c1dac12..4bb27eae831 100644
+--- a/flink-runtime/src/main/java/org/apache/flink/runtime/state/AbstractKeyedStateBackend.java
++++ b/flink-runtime/src/main/java/org/apache/flink/runtime/state/AbstractKeyedStateBackend.java
+@@ -246,8 +246,21 @@ public abstract class AbstractKeyedStateBackend<K>
+     public void setCurrentKey(K newKey) {
+         notifyKeySelected(newKey);
+         this.keyContext.setCurrentKey(newKey);
+-        this.keyContext.setCurrentKeyGroupIndex(
+-                KeyGroupRangeAssignment.assignToKeyGroup(newKey, numberOfKeyGroups));
++
++        // 1. Compute Flink's expected key group index
++        int keyGroupIndex = KeyGroupRangeAssignment.assignToKeyGroup(newKey, numberOfKeyGroups);
++
++        // --- START RDMA HACK ---
++        // 2. If it falls outside our subtask's assigned range, force-wrap it inside deterministically
++        if (!this.keyGroupRange.contains(keyGroupIndex)) {
++            int rangeSize = this.keyGroupRange.getNumberOfKeyGroups();
++
++            // This maps any rogue key group index to a valid local index between startKeyGroup and endKeyGroup
++            keyGroupIndex = this.keyGroupRange.getStartKeyGroup() + (Math.abs(keyGroupIndex) % rangeSize);
++        }
++        // --- END RDMA HACK ---
++
++        this.keyContext.setCurrentKeyGroupIndex(keyGroupIndex);
+     }
+ 
+     private void notifyKeySelected(K newKey) {
+diff --git a/flink-runtime/src/main/java/org/apache/flink/runtime/state/InternalKeyContextImpl.java b/flink-runtime/src/main/java/org/apache/flink/runtime/state/InternalKeyContextImpl.java
+index 6c0977448bb..173fd507be7 100644
+--- a/flink-runtime/src/main/java/org/apache/flink/runtime/state/InternalKeyContextImpl.java
++++ b/flink-runtime/src/main/java/org/apache/flink/runtime/state/InternalKeyContextImpl.java
+@@ -70,6 +70,13 @@ public class InternalKeyContextImpl<K> implements InternalKeyContext<K> {
+ 
+     @Override
+     public void setCurrentKeyGroupIndex(int currentKeyGroupIndex) {
++        // --- START RDMA HACK ---
++        if (!keyGroupRange.contains(currentKeyGroupIndex)) {
++            int rangeSize = keyGroupRange.getNumberOfKeyGroups();
++            currentKeyGroupIndex = keyGroupRange.getStartKeyGroup() + (Math.abs(currentKeyGroupIndex) % rangeSize);
++        }
++        // --- END RDMA HACK ---
++
+         if (!keyGroupRange.contains(currentKeyGroupIndex)) {
+             throw KeyGroupRangeOffsets.newIllegalKeyGroupException(
+                     currentKeyGroupIndex, keyGroupRange);
+diff --git a/flink-runtime/src/main/java/org/apache/flink/runtime/state/heap/HeapPriorityQueueSet.java b/flink-runtime/src/main/java/org/apache/flink/runtime/state/heap/HeapPriorityQueueSet.java
+index 62ad40ce696..d3e74d980bb 100644
+--- a/flink-runtime/src/main/java/org/apache/flink/runtime/state/heap/HeapPriorityQueueSet.java
++++ b/flink-runtime/src/main/java/org/apache/flink/runtime/state/heap/HeapPriorityQueueSet.java
+@@ -153,10 +153,23 @@ public class HeapPriorityQueueSet<T extends HeapPriorityQueueElement> extends He
+         int keyGroup =
+                 KeyGroupRangeAssignment.assignToKeyGroup(
+                         keyExtractor.extractKeyFromElement(element), totalNumberOfKeyGroups);
++        // --- START RDMA HACK ---
++        // Forcefully map any rogue global key groups into our subtask's legal local range
++        if (!this.keyGroupRange.contains(keyGroup)) {
++            int rangeSize = this.keyGroupRange.getNumberOfKeyGroups();
++            keyGroup = this.keyGroupRange.getStartKeyGroup() + (Math.abs(keyGroup) % rangeSize);
++        }
++        // --- END RDMA HACK ---
+         return getDedupMapForKeyGroup(keyGroup);
+     }
+ 
+     private int globalKeyGroupToLocalIndex(int keyGroup) {
++        // --- START RDMA HACK ---
++        if (!keyGroupRange.contains(keyGroup)) {
++            int rangeSize = keyGroupRange.getNumberOfKeyGroups();
++            keyGroup = keyGroupRange.getStartKeyGroup() + (Math.abs(keyGroup) % rangeSize);
++        }
++        // --- END RDMA HACK ---
+         checkArgument(
+                 keyGroupRange.contains(keyGroup),
+                 "%s does not contain key group %s",

@@ -1,0 +1,268 @@
+{
+  "flinkVersion" : "1.20",
+  "nodes" : [ {
+    "id" : 1,
+    "type" : "stream-exec-table-source-scan_1",
+    "scanTableSource" : {
+      "table" : {
+        "identifier" : "`default_catalog`.`default_database`.`bid`",
+        "resolvedTable" : {
+          "schema" : {
+            "columns" : [ {
+              "name" : "auction",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "bidder",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "price",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "dateTime",
+              "dataType" : {
+                "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+                "precision" : 3,
+                "kind" : "ROWTIME"
+              }
+            }, {
+              "name" : "extra",
+              "dataType" : "VARCHAR(120)"
+            } ],
+            "watermarkSpecs" : [ {
+              "rowtimeAttribute" : "dateTime",
+              "expression" : {
+                "rexNode" : {
+                  "kind" : "CALL",
+                  "syntax" : "SPECIAL",
+                  "internalName" : "$-$1",
+                  "operands" : [ {
+                    "kind" : "INPUT_REF",
+                    "inputIndex" : 3,
+                    "type" : "TIMESTAMP(3)"
+                  }, {
+                    "kind" : "LITERAL",
+                    "value" : "4000",
+                    "type" : "INTERVAL SECOND(6) NOT NULL"
+                  } ],
+                  "type" : "TIMESTAMP(3)"
+                },
+                "serializableString" : "`dateTime` - INTERVAL '4' SECOND"
+              }
+            } ]
+          },
+          "partitionKeys" : [ ],
+          "options" : {
+            "connector" : "kafka",
+            "format" : "json",
+            "properties.bootstrap.servers" : "10.100.0.1:9094",
+            "properties.group.id" : "nexmark",
+            "properties.metadata.max.age.ms" : "1800000",
+            "scan.startup.mode" : "earliest-offset",
+            "sink.partitioner" : "round-robin",
+            "topic" : "bid"
+          }
+        }
+      },
+      "abilities" : [ {
+        "type" : "WatermarkPushDown",
+        "watermarkExpr" : {
+          "kind" : "CALL",
+          "syntax" : "SPECIAL",
+          "internalName" : "$-$1",
+          "operands" : [ {
+            "kind" : "INPUT_REF",
+            "inputIndex" : 3,
+            "type" : "TIMESTAMP(3)"
+          }, {
+            "kind" : "LITERAL",
+            "value" : "4000",
+            "type" : "INTERVAL SECOND(6) NOT NULL"
+          } ],
+          "type" : "TIMESTAMP(3)"
+        },
+        "idleTimeoutMillis" : 1000,
+        "producedType" : {
+          "type" : "ROW",
+          "nullable" : false,
+          "fields" : [ {
+            "name" : "auction",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "bidder",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "price",
+            "fieldType" : "BIGINT"
+          }, {
+            "name" : "dateTime",
+            "fieldType" : {
+              "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+              "precision" : 3,
+              "kind" : "ROWTIME"
+            }
+          }, {
+            "name" : "extra",
+            "fieldType" : "VARCHAR(120)"
+          } ]
+        },
+        "watermarkParams" : {
+          "emitStrategy" : "ON_PERIODIC",
+          "alignGroupName" : null,
+          "alignMaxDrift" : "PT0S",
+          "alignUpdateInterval" : "PT1S",
+          "sourceIdleTimeout" : -1
+        }
+      } ]
+    },
+    "outputType" : {
+      "type" : "ROW",
+      "fields" : [ {
+        "name" : "auction",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "bidder",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "price",
+        "fieldType" : "BIGINT"
+      }, {
+        "name" : "dateTime",
+        "fieldType" : {
+          "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+          "precision" : 3,
+          "kind" : "ROWTIME"
+        }
+      }, {
+        "name" : "extra",
+        "fieldType" : "VARCHAR(120)"
+      } ]
+    },
+    "description" : "TableSourceScan(table=[[default_catalog, default_database, bid, watermark=[-(dateTime, 4000:INTERVAL SECOND)], idletimeout=[1000], watermarkEmitStrategy=[on-periodic]]], fields=[auction, bidder, price, dateTime, extra])",
+    "inputProperties" : [ ]
+  }, {
+    "id" : 2,
+    "type" : "stream-exec-calc_1",
+    "projection" : [ {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 0,
+      "type" : "BIGINT"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 1,
+      "type" : "BIGINT"
+    }, {
+      "kind" : "CALL",
+      "syntax" : "SPECIAL",
+      "internalName" : "$CAST$1",
+      "operands" : [ {
+        "kind" : "CALL",
+        "syntax" : "BINARY",
+        "internalName" : "$*$1",
+        "operands" : [ {
+          "kind" : "LITERAL",
+          "value" : "0.908",
+          "type" : "DECIMAL(4, 3) NOT NULL"
+        }, {
+          "kind" : "INPUT_REF",
+          "inputIndex" : 2,
+          "type" : "BIGINT"
+        } ],
+        "type" : "DECIMAL(24, 3)"
+      } ],
+      "type" : "DECIMAL(23, 3)"
+    }, {
+      "kind" : "CALL",
+      "syntax" : "SPECIAL",
+      "internalName" : "$CAST$1",
+      "operands" : [ {
+        "kind" : "INPUT_REF",
+        "inputIndex" : 3,
+        "type" : {
+          "type" : "TIMESTAMP_WITHOUT_TIME_ZONE",
+          "precision" : 3,
+          "kind" : "ROWTIME"
+        }
+      } ],
+      "type" : "TIMESTAMP(3)"
+    }, {
+      "kind" : "INPUT_REF",
+      "inputIndex" : 4,
+      "type" : "VARCHAR(120)"
+    } ],
+    "condition" : null,
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`auction` BIGINT, `bidder` BIGINT, `price` DECIMAL(23, 3), `dateTime` TIMESTAMP(3), `extra` VARCHAR(120)>",
+    "description" : "Calc(select=[auction, bidder, CAST((0.908 * price) AS DECIMAL(23, 3)) AS price, CAST(dateTime AS TIMESTAMP(3)) AS dateTime, extra])"
+  }, {
+    "id" : 3,
+    "type" : "stream-exec-sink_1",
+    "configuration" : {
+      "table.exec.sink.keyed-shuffle" : "AUTO",
+      "table.exec.sink.not-null-enforcer" : "ERROR",
+      "table.exec.sink.rowtime-inserter" : "ENABLED",
+      "table.exec.sink.type-length-enforcer" : "IGNORE",
+      "table.exec.sink.upsert-materialize" : "AUTO"
+    },
+    "dynamicTableSink" : {
+      "table" : {
+        "identifier" : "`default_catalog`.`default_database`.`nexmark_q1`",
+        "resolvedTable" : {
+          "schema" : {
+            "columns" : [ {
+              "name" : "auction",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "bidder",
+              "dataType" : "BIGINT"
+            }, {
+              "name" : "price",
+              "dataType" : "DECIMAL(23, 3)"
+            }, {
+              "name" : "dateTime",
+              "dataType" : "TIMESTAMP(3)"
+            }, {
+              "name" : "extra",
+              "dataType" : "VARCHAR(120)"
+            } ],
+            "watermarkSpecs" : [ ]
+          },
+          "partitionKeys" : [ ],
+          "options" : {
+            "connector" : "blackhole"
+          }
+        }
+      }
+    },
+    "inputChangelogMode" : [ "INSERT" ],
+    "inputProperties" : [ {
+      "requiredDistribution" : {
+        "type" : "UNKNOWN"
+      },
+      "damBehavior" : "PIPELINED",
+      "priority" : 0
+    } ],
+    "outputType" : "ROW<`auction` BIGINT, `bidder` BIGINT, `price` DECIMAL(23, 3), `dateTime` TIMESTAMP(3), `extra` VARCHAR(120)>",
+    "description" : "Sink(table=[default_catalog.default_database.nexmark_q1], fields=[auction, bidder, price, dateTime, extra])"
+  } ],
+  "edges" : [ {
+    "source" : 1,
+    "target" : 2,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  }, {
+    "source" : 2,
+    "target" : 3,
+    "shuffle" : {
+      "type" : "FORWARD"
+    },
+    "shuffleMode" : "PIPELINED"
+  } ]
+}
